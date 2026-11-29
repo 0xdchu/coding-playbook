@@ -109,6 +109,7 @@ def layout(diagram, strict_sources=False):
     n = len(parts)
     index = {p.id: i for i, p in enumerate(parts)}
     external = {p.id: p.external for p in parts}
+    planned = {p.id: p.planned for p in parts}
 
     # ---- columns -------------------------------------------------------------------------------------------------
     widths = []
@@ -206,6 +207,9 @@ def layout(diagram, strict_sources=False):
 
     def route_style(step):
         edge = step.edge
+        # planned: not built yet, so it is neither proven nor unproven
+        if (edge is not None and edge.planned) or planned.get(step.frm) or planned.get(step.to):
+            return "planned"
         if edge is not None:
             if edge.provenance == "heuristic":
                 return "unproven"
@@ -244,7 +248,8 @@ def layout(diagram, strict_sources=False):
         if step.kind == "call-return":
             y2 = cur + RETURN_ARROW
             routes.append({"id": f"{sid}:return", "ref": step.at, "from": a_to, "to": a_from,
-                           "points": [[r(x2), r(y2)], [r(x1), r(y2)]], "style": "dashed", "head": "open",
+                           "points": [[r(x2), r(y2)], [r(x1), r(y2)]],
+                           "style": "planned" if style == "planned" else "dashed", "head": "open",
                            "emphasis": step.emphasis, "back": False})
             cur += RETURN_PITCH
         return cur
@@ -396,7 +401,8 @@ def _verify(name, d, lay):
         ret = routes.get(f"step:{s.shown}:return")
         if (s.kind == "call-return") != (ret is not None):
             add(f"step {s.shown} ({s.kind}) has the wrong number of routes")
-        if ret is not None and (ret["points"][0][1] <= rt["points"][0][1] or ret["style"] != "dashed"
+        want = "planned" if rt["style"] == "planned" else "dashed"
+        if ret is not None and (ret["points"][0][1] <= rt["points"][0][1] or ret["style"] != want
                                 or ret["from"] != rt["to"] or ret["to"] != rt["from"]
                                 or [x for x in lay["labels"] if x["owner"] == ret["id"]]):
             add(f"return of step {s.shown} is wrong")

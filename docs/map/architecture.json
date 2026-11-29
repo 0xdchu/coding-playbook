@@ -544,36 +544,41 @@
     {
       "id": "graph_cli",
       "label": "graph.py",
-      "sublabel": "The graph skill's CLI: validate a flow IR, render it to HTML, turn a trace into an IR",
+      "sublabel": "The graph skill's CLI: validate a flow IR, render it to HTML, pin its sources, turn a trace into an IR",
       "boundary": "skillcode",
       "layer": "frontend",
       "sources": [
         {
           "path": "skills/graph/scripts/graph.py",
-          "line": 103,
+          "line": 188,
           "label": "cmd_validate"
         },
         {
           "path": "skills/graph/scripts/graph.py",
-          "line": 121,
+          "line": 206,
           "label": "cmd_render"
         },
         {
           "path": "skills/graph/scripts/graph.py",
-          "line": 152,
+          "line": 261,
+          "label": "cmd_repin"
+        },
+        {
+          "path": "skills/graph/scripts/graph.py",
+          "line": 312,
           "label": "cmd_from_trace"
         },
         {
           "path": "skills/graph/scripts/graph.py",
-          "line": 197,
+          "line": 363,
           "label": "main",
-          "end_line": 199
+          "end_line": 365
         },
         {
           "path": "skills/graph/scripts/graph_validate.py",
-          "line": 278,
+          "line": 294,
           "label": "main",
-          "end_line": 280
+          "end_line": 296
         },
         {
           "path": "skills/graph/scripts/graph_trace.py",
@@ -593,9 +598,9 @@
       "sources": [
         {
           "path": "skills/graph/scripts/graph_sequence.py",
-          "line": 561,
+          "line": 567,
           "label": "main",
-          "end_line": 563
+          "end_line": 569
         },
         {
           "path": "skills/graph/scripts/graph_workflow.py",
@@ -605,7 +610,7 @@
         },
         {
           "path": "skills/graph/scripts/graph_svg.py",
-          "line": 74,
+          "line": 84,
           "label": "def esc"
         },
         {
@@ -626,12 +631,12 @@
       "sources": [
         {
           "path": "skills/graph/scripts/graph_ir.py",
-          "line": 34,
+          "line": 36,
           "label": "class Source"
         },
         {
           "path": "skills/graph/scripts/graph_sources.py",
-          "line": 69,
+          "line": 70,
           "label": "def secret_line"
         }
       ],

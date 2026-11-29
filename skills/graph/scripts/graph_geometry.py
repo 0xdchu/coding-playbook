@@ -11,7 +11,7 @@ A layout is a dict:
      "routes": [{"id": str, "ref": str,    # the step's or link's JSON path
                  "from": str, "to": str,   # shape ids it joins (a self-call joins one shape to itself)
                  "points": [[x, y], ...],  # orthogonal polyline, first point on the source, last on the target
-                 "style": "solid" | "dashed" | "unproven", "head": "filled" | "open" | "none",
+                 "style": "solid" | "dashed" | "unproven" | "planned", "head": "filled" | "open" | "none",
                  "emphasis": bool, "back": bool}],
      "labels": [{"id": str, "owner": str,  # the route or frame id it names
                  "text": str, "x": float, "y": float, "w": float, "h": float}]}

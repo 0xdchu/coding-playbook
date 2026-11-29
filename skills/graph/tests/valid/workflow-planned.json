@@ -1,0 +1,45 @@
+{
+  "kind": "workflow",
+  "title": "Signup",
+  "nodes": [
+    {
+      "id": "a",
+      "label": "Sign up",
+      "shape": "start",
+      "dev_label": "POST /signup"
+    },
+    {
+      "id": "q",
+      "label": "Email ok?",
+      "shape": "decision",
+      "dev_label": "verifyEmail(token) === true"
+    },
+    {
+      "id": "y",
+      "label": "Welcome tour",
+      "planned": true,
+      "dev_label": "TourScreen (planned)"
+    },
+    {
+      "id": "n",
+      "label": "Resend link",
+      "shape": "end"
+    }
+  ],
+  "links": [
+    {
+      "from": "a",
+      "to": "q"
+    },
+    {
+      "from": "q",
+      "to": "y",
+      "label": "Yes"
+    },
+    {
+      "from": "q",
+      "to": "n",
+      "label": "No"
+    }
+  ]
+}

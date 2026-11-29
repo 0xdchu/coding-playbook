@@ -17,6 +17,7 @@ import graph_ir as ir  # noqa: E402
 import graph_sources  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent.parent / "tests"
+ROOT_RULES = ("edge-without-source", "planned-with-source")   # invalid fixtures, besides source-*, checked with a repo root
 
 
 def number_steps(items, prefix=""):
@@ -51,6 +52,10 @@ def _sequence(d, diags):
             seen_edge_ids.add(e.id)
             by_id.setdefault(e.id, e)
         forward.setdefault((e.frm, e.to), e)
+        planned_ends = [x for x in (e.frm, e.to) if x in parts and parts[x].planned]
+        if planned_ends and not e.planned:
+            err("planned-mismatch", e.at, f"edge '{e.frm}' -> '{e.to}' joins planned participant '{planned_ends[0]}'; "
+                "mark the edge planned too")
     if not d.steps:
         err("empty-diagram", "steps", "a sequence needs at least one step")
     shown = {}
@@ -149,6 +154,15 @@ def _workflow(d, diags):
             err("unreachable-node", n.at, f"node '{n.label}' cannot be reached from a start node")
 
 
+def _planned(d, diags):
+    """A planned item is not built yet, so it cites no code: one that cites some is either built or wrong."""
+    for group in (d.participants, d.edges, d.nodes):
+        for x in group:
+            if x.planned and x.sources:
+                diags.append(ir.diag("error", "planned-with-source", f"{x.at}.sources",
+                                     "a planned item cites code; drop 'planned' once it is built, or drop the sources"))
+
+
 def all_sources(d):
     for group in (d.participants, d.edges, d.nodes):
         for x in group:
@@ -158,13 +172,14 @@ def all_sources(d):
 def validate(d, repo_root=None):
     """Diagnostics for a parsed Diagram; numbers steps and matches edges in place."""
     diags = []
+    _planned(d, diags)
     if d.kind == "sequence":
         number_steps(d.steps)
         _sequence(d, diags)
         if repo_root:
             externals = {p.id for p in d.participants if p.external}
             for e in d.edges:
-                if not e.sources and e.frm not in externals:
+                if not e.sources and e.frm not in externals and not e.planned:
                     diags.append(ir.diag("warning", "edge-without-source", e.at,
                                          f"edge '{e.frm}' -> '{e.to}' cites no source; its steps are drawn as unproven (unless marked external)"))
     else:
@@ -204,6 +219,7 @@ def scratch_repo(tmp):
     root = tmp / "repo"
     root.mkdir()
     (root / "app.py").write_text("".join(f"line {i}\n" for i in range(1, 21)))
+    (root / "orders.py").write_text("def place_order(request):\n    return save_order(request)\n")
     (root / ".env").write_text("TOKEN=not-a-real-one\n")
     (root / "settings.py").write_text("DEBUG = True\nAPI_KEY = \"abcd1234efgh5678\"\nNAME = 'x'\n"
                                       "PASSWORD = (\n    \"hunter2hunter2\"\n)\n")
@@ -234,7 +250,7 @@ def self_test():
                 problems.append(f"valid/{f.name}: {bad}")
         for f in invalid:
             rule = f.stem.split("--")[0]
-            with_root = rule.startswith("source-") or rule == "edge-without-source"
+            with_root = rule.startswith("source-") or rule in ROOT_RULES
             _, diags = load(f, root if with_root else None)
             rules = {x["rule"] for x in diags if x["severity"] in ("error", "warning")}
             if rules != {rule}:
