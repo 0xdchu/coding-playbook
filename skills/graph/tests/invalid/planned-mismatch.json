@@ -1,0 +1,28 @@
+{
+  "kind": "sequence",
+  "title": "t",
+  "participants": [
+    {
+      "id": "api",
+      "label": "API"
+    },
+    {
+      "id": "db",
+      "label": "DB",
+      "planned": true
+    }
+  ],
+  "edges": [
+    {
+      "from": "api",
+      "to": "db"
+    }
+  ],
+  "steps": [
+    {
+      "from": "api",
+      "to": "db",
+      "label": "x"
+    }
+  ]
+}

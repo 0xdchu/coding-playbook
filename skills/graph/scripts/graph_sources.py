@@ -6,6 +6,7 @@ secret-shaped file (refused before it is opened), must be a regular text file, a
 source gets a snippet of at most SNIPPET_LINES lines. Nothing is ever written.
 """
 import fnmatch
+import hashlib
 import os
 import re
 
@@ -129,6 +130,44 @@ def read_lines(real):
     return data.decode("utf-8", errors="replace").splitlines(), None
 
 
+MOVE_SPAN = 50   # a pinned range longer than this is not searched for elsewhere in the file when it changed
+
+
+def _normal(lines):
+    """Each line stripped, a line that may hold a secret replaced by HIDDEN (flags chained from line 1), so a pin is
+    a hash of what a reader may see and never of a secret value."""
+    out, flag = [], False
+    for n, text in enumerate(lines):
+        flag = bool(secret_line(text, lines[n - 1] if n else "", flag))
+        out.append(HIDDEN if flag else text.strip())
+    return out
+
+
+def _hash(parts):
+    return "sha256:" + hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def locate(lines, src):
+    """Where src's pinned lines are now: (state, line, pin of the cited lines as they are).
+    state: 'unpinned', 'same', 'moved' (line = the one new start), 'ambiguous' (line = list of starts) or 'changed'."""
+    norm = _normal(lines)
+    last = src.end_line or src.line
+    now = _hash(norm[src.line - 1:last])
+    if src.pin is None:
+        return "unpinned", src.line, now
+    if src.pin == now:
+        return "same", src.line, now
+    span = last - src.line + 1
+    if span > MOVE_SPAN:
+        return "changed", src.line, now
+    starts = [s for s in range(1, len(norm) - span + 2) if _hash(norm[s - 1:s - 1 + span]) == src.pin]
+    if len(starts) == 1:
+        return "moved", starts[0], now
+    if starts:
+        return "ambiguous", starts, now
+    return "changed", src.line, now
+
+
 def verify(root, src):
     """Check one graph_ir.Source against root; fill src.snippet. Returns a list of diagnostics."""
     real, problem = resolve(root, src.path)
@@ -153,11 +192,28 @@ def verify(root, src):
             text = HIDDEN
         shown.append(text if len(text) <= LINE_CHARS else text[:LINE_CHARS] + " …")
     src.snippet = "\n".join(shown)
+    out = []
     if hidden:
-        return [{"severity": "info", "rule": "source-lines-hidden", "path": src.at,
-                 "message": f"'{src.path}' line(s) {', '.join(map(str, hidden))} hidden in the snippet: they may hold a "
-                            "secret"}]
-    return []
+        out.append({"severity": "info", "rule": "source-lines-hidden", "path": src.at,
+                    "message": f"'{src.path}' line(s) {', '.join(map(str, hidden))} hidden in the snippet: they may hold a "
+                               "secret"})
+    if getattr(src, "pin", None) is not None:
+        state, where, _ = locate(lines, src)
+        cited = f"{src.line}" + (f"-{last}" if last != src.line else "")
+        if state == "moved":
+            out.append({"severity": "error", "rule": "source-moved", "path": src.at,
+                        "message": f"'{src.path}' {cited} no longer holds the pinned lines; they are now at line {where} "
+                                   "(graph.py repin moves the citation)"})
+        elif state == "ambiguous":
+            out.append({"severity": "error", "rule": "source-moved", "path": src.at,
+                        "message": f"'{src.path}' {cited} no longer holds the pinned lines; they appear at lines "
+                                   f"{', '.join(map(str, where))}: cite the right one by hand"})
+        elif state == "changed":
+            src.changed = True
+            out.append({"severity": "warning", "rule": "source-changed", "path": src.at,
+                        "message": f"'{src.path}' {cited} changed since it was pinned; check the step still holds, then "
+                                   "graph.py repin --accept-changed"})
+    return out
 
 
 # One line per shape (the reason it must give), lines that must be hidden, and lines that must be shown.
@@ -253,4 +309,22 @@ def self_test(tmp):
     rules, src = check("wide.py", 1)
     if rules or not src.snippet or len(src.snippet) > LINE_CHARS + 2:
         problems.append("a very long line is not cut in the snippet")
+    # pins: a hash of what a reader may see, found again after a move, never of a secret value
+    lines = ["a", "b", "API_KEY = 'abcd1234efgh5678'", "c", "d", "x", "x"]
+    pin = lambda line, end=None: locate(lines, SimpleNamespace(line=line, end_line=end, pin=None))[2]
+    p3, p45 = pin(3), pin(4, 5)
+    if p3 != _hash([HIDDEN]):
+        problems.append("the pin of a secret line is not the pin of the placeholder")
+    swapped = lines[:2] + ["API_KEY = 'zzzz9999yyyy8888'"] + lines[3:]
+    if locate(swapped, SimpleNamespace(line=3, end_line=None, pin=p3))[0] != "same":
+        problems.append("a new secret value on a pinned line counts as a change")
+    moved = ["new", "new2"] + lines
+    if locate(moved, SimpleNamespace(line=4, end_line=5, pin=p45))[:2] != ("moved", 6):
+        problems.append(f"a moved range is not found: {locate(moved, SimpleNamespace(line=4, end_line=5, pin=p45))}")
+    if locate(lines, SimpleNamespace(line=1, end_line=None, pin=pin(6)))[:2] != ("ambiguous", [6, 7]):
+        problems.append("a pinned line found twice is not ambiguous")
+    if locate(["  a  "] + lines[1:], SimpleNamespace(line=1, end_line=None, pin=pin(1)))[0] != "same":
+        problems.append("a re-indented line counts as a change")
+    if locate(["q"] + lines[1:], SimpleNamespace(line=1, end_line=None, pin=pin(1)))[0] != "changed":
+        problems.append("an edited line is not changed")
     return problems

@@ -1,0 +1,18 @@
+{
+  "kind": "workflow",
+  "title": "t",
+  "nodes": [
+    {
+      "id": "a",
+      "label": "A",
+      "shape": "start",
+      "planned": true,
+      "sources": [
+        {
+          "path": "app.py",
+          "line": 1
+        }
+      ]
+    }
+  ]
+}

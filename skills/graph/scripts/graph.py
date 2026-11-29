@@ -2,16 +2,19 @@
 """Flow diagrams: validate an IR file, render it as one standalone HTML page, import a call trace.
 
     graph.py validate <ir.json> [--repo-root DIR] [--json]
-    graph.py render <ir.json> -o <out.html> [--repo-root DIR] [--theme dark|light]
+    graph.py render <ir.json> -o <out.html> [--repo-root DIR [--changed-since REV]] [--theme dark|light]
+    graph.py repin <ir.json> --repo-root DIR -o <ir.json> [--accept-changed]
     graph.py from-trace <trace.json> -o <ir.json>
     graph.py --self-test
 
-Exit 0: valid, or the file was written. Exit 1: the diagram has errors (render then writes nothing). Exit 2: usage
-error, or a trace that cannot be converted. The repo root is only ever read; render writes only the `-o` file, through
-a temp file in the same folder and an atomic replace.
+Exit 0: valid, or the file was written. Exit 1: the diagram has errors (render and repin then write nothing). Exit 2:
+usage error, or a trace that cannot be converted. The repo root is only ever read (git is asked for a diff and the
+untracked names, never to change anything); render and repin write only the `-o` file, through a temp file in the same
+folder and an atomic replace.
 """
 import argparse
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -26,7 +29,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import graph_geometry as geo  # noqa: E402
+import graph_ir as ir  # noqa: E402
 import graph_sequence  # noqa: E402
+import graph_sources  # noqa: E402
 import graph_svg  # noqa: E402
 import graph_trace  # noqa: E402
 import graph_validate as val  # noqa: E402
@@ -36,7 +41,7 @@ TESTS = HERE.parent / "tests"
 VIEWER = HERE / "graph_viewer.html"
 
 
-WARNING_RULES = {"edge-without-source"}   # negative fixtures whose rule is a warning, not an error
+WARNING_RULES = {"edge-without-source", "source-changed"}   # negative fixtures whose rule is a warning, not an error
 
 def _line(d):
     return f"{d['severity']} {d['rule']} {d['path'] or '(root)'}: {d['message']}"
@@ -47,16 +52,92 @@ def _json_in_script(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=True).replace("<", "\\u003c")
 
 
-def build_page(d, layout, theme, checked=False):
-    """The standalone HTML page for a validated diagram and its layout."""
+def build_page(d, layout, theme, checked=False, dev=None, since=None):
+    """The standalone HTML page for a validated diagram and its layout. dev: (diagram, layout) of the developer view,
+    drawn as a second, hidden SVG. since: the --changed-since revision the touched marks come from."""
     items, _ = graph_svg.walkthrough(layout, d)
     stats = {"external": sum(1 for p in d.participants if p.external), "unproven": sum(1 for it in items if it["unproven"]),
-             "checked": checked}   # checked: a repo root was given, so cited sources and missing sources were examined
+             "checked": checked,   # checked: a repo root was given, so cited sources and missing sources were examined
+             "planned": sum(1 for it in items if it["planned"]), "stale": sum(1 for it in items if it["stale"]),
+             "touched": sum(1 for it in items if it["touched"]), "since": since, "dev": dev is not None}
     data = {"title": d.title, "subtitle": d.subtitle or "", "kind": d.kind, "items": items, "stats": stats}
+    svg = graph_svg.to_svg(layout, d)
+    if dev is not None:
+        svg += graph_svg.to_svg(dev[1], dev[0], ref_k={it["ref"]: it["k"] for it in items}, view="dev")
     fields = {"THEME": theme, "TITLE": graph_svg.esc(d.title), "SUBTITLE": graph_svg.esc(d.subtitle or ""),
-              "SVG": graph_svg.to_svg(layout, d), "DATA": _json_in_script(data)}
+              "SVG": svg, "DATA": _json_in_script(data)}
     template = VIEWER.read_text(encoding="utf-8")
     return re.sub(r"\{\{(THEME|TITLE|SUBTITLE|SVG|DATA)\}\}", lambda m: fields[m.group(1)], template)
+
+
+def dev_view(d):
+    """A copy of the diagram with each dev_label in place of its label, or None when it has none."""
+    things = list(d.participants) + list(d.nodes) + [s for s in ir.walk_steps(d.steps) if isinstance(s, ir.Step)]
+    if not any(t.dev_label for t in things):
+        return None
+    dv = copy.deepcopy(d)
+    for t in list(dv.participants) + list(dv.nodes) + [s for s in ir.walk_steps(dv.steps) if isinstance(s, ir.Step)]:
+        t.label = t.dev_label or t.label
+    return dv
+
+
+REV = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/~^@{}-]{0,199}")
+
+
+def _git(root, *argv):
+    return subprocess.run(["git", "-C", root, "-c", "core.quotePath=false", *argv], capture_output=True, text=True,
+                          errors="replace", timeout=60, stdin=subprocess.DEVNULL)
+
+
+def changed_lines(root, rev):
+    """{path relative to root: set of new-side line numbers, or None for a whole new file} between rev and the work tree
+    (staged, unstaged and untracked), or raises ValueError. git only reads: rev-parse, diff and ls-files."""
+    if not REV.fullmatch(rev or ""):
+        raise ValueError(f"--changed-since {rev!r} is not a revision name")
+    try:
+        got = _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ValueError(f"cannot run git: {e}")
+    if got.returncode != 0:
+        raise ValueError(f"--changed-since {rev!r} is not a commit in {root}")
+    sha = got.stdout.strip()
+    diff = _git(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative",
+                "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", sha, "--")
+    if diff.returncode != 0:
+        raise ValueError(f"git diff failed: {diff.stderr.strip()[:200]}")
+    out, cur = {}, None
+    for line in diff.stdout.splitlines():
+        if line.startswith("+++ "):
+            name = line[4:]
+            if name.startswith('"') and name.endswith('"'):
+                name = name[1:-1]
+            cur = name[2:] if name.startswith("b/") else None
+            if cur is not None:
+                out.setdefault(cur, set())
+        elif line.startswith("@@") and cur is not None:
+            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
+            if m:
+                start, count = int(m.group(1)), int(m.group(2) or 1)
+                # a pure deletion after line `start`: the lines on both sides of the gap count as touched
+                out[cur].update(range(start, start + count) if count else (start, start + 1))
+    new = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    if new.returncode == 0:
+        for name in new.stdout.split("\0"):
+            if name:
+                out[name] = None
+    return out
+
+
+def mark_touched(d, changed):
+    """Set .touched on every source whose cited lines are in the changed map; the number of sources touched."""
+    n = 0
+    for s in val.all_sources(d):
+        rel = "/".join(p for p in s.path.replace("\\", "/").split("/") if p not in ("", "."))
+        if rel in changed:
+            lines = changed[rel]
+            s.touched = lines is None or any(x in lines for x in range(s.line, (s.end_line or s.line) + 1))
+            n += s.touched
+    return n
 
 
 def make_layout(d, strict):
@@ -126,26 +207,101 @@ def cmd_render(args):
     root, bad = _root(args)
     if bad:
         return bad
+    if args.changed_since is not None and root is None:
+        return _usage("--changed-since needs --repo-root (the git repo the sources are in)")
+    changed = None
+    if args.changed_since is not None:
+        try:
+            changed = changed_lines(root, args.changed_since)
+        except ValueError as e:
+            return _usage(str(e))
     d, diags = val.load(args.ir, root)
     errors = [x for x in diags if x["severity"] == "error"]
     for x in diags:
         print(_line(x), file=sys.stdout if x["severity"] == "error" else sys.stderr)
     if errors or d is None:
         return 1
+    if changed is not None:
+        mark_touched(d, changed)
     layout = make_layout(d, strict=root is not None)
-    geom = geo.check(layout)
-    gerr = [x for x in geom if x["severity"] == "error"]
-    if gerr:
-        for x in gerr:
-            print(_line(x))
-        return 1
-    page = build_page(d, layout, args.theme or d.theme, checked=root is not None)
+    dv = dev_view(d)
+    views = [("", layout)] + ([("developer view: ", make_layout(dv, strict=root is not None))] if dv else [])
+    geom = []
+    for name, lay in views:
+        found = geo.check(lay)
+        gerr = [x for x in found if x["severity"] == "error"]
+        if gerr:
+            for x in gerr:
+                print(name + _line(x))
+            return 1
+        geom = geom or found
+    page = build_page(d, layout, args.theme or d.theme, checked=root is not None,
+                      dev=(dv, views[1][1]) if dv else None, since=args.changed_since)
     try:
         write_atomic(args.output, page)
     except OSError as e:
         return _usage(f"cannot write {args.output}: {e.strerror or e}")
     crossings = next((x["message"] for x in geom if x["rule"] == "crossings"), "")
     print(f"wrote {args.output} ({crossings})")
+    return 0
+
+
+_SEG = re.compile(r"(\w+)\[(\d+)\]")
+
+
+def _at(data, path):
+    """The raw JSON object at a diagnostic path such as 'edges[0].sources[1]'."""
+    cur = data
+    for name, i in _SEG.findall(path):
+        cur = cur[name][int(i)]
+    return cur
+
+
+def cmd_repin(args):
+    if not args.output.endswith(".json"):
+        return _usage("-o must end in .json")
+    if not os.path.isdir(os.path.dirname(os.path.abspath(args.output))):
+        return _usage(f"the folder of {args.output!r} does not exist")
+    root, bad = _root(args)
+    if bad:
+        return bad
+    d, diags = val.load(args.ir, root)
+    blocking = [x for x in diags if x["severity"] == "error" and x["rule"] != "source-moved"]
+    if blocking or d is None:
+        for x in blocking or diags:
+            print(_line(x))
+        return 1
+    data = json.loads(Path(args.ir).read_text(encoding="utf-8"))
+    counts = {"pinned": 0, "same": 0, "moved": 0, "accepted": 0}
+    left = []
+    for s in val.all_sources(d):
+        real, _ = graph_sources.resolve(root, s.path)
+        lines, _ = graph_sources.read_lines(real)
+        state, where, now = graph_sources.locate(lines, s)
+        raw = _at(data, s.at)
+        if state == "unpinned":
+            raw["pin"] = now
+            counts["pinned"] += 1
+        elif state == "moved":
+            if s.end_line is not None:
+                raw["end_line"] = s.end_line + where - s.line
+            raw["line"] = where
+            counts["moved"] += 1
+        elif state == "changed" and args.accept_changed:
+            raw["pin"] = now
+            counts["accepted"] += 1
+        elif state in ("changed", "ambiguous"):
+            left.append(f"{s.at}: {s.path}:{s.line} " + ("changed since pinned (check it, then --accept-changed)"
+                        if state == "changed" else f"found at lines {', '.join(map(str, where))}: cite one by hand"))
+        else:
+            counts["same"] += 1
+    try:
+        write_atomic(args.output, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    except OSError as e:
+        return _usage(f"cannot write {args.output}: {e.strerror or e}")
+    for x in left:
+        print("left " + x, file=sys.stderr)
+    print(f"wrote {args.output} ({', '.join(f'{v} {k}' for k, v in counts.items())}, {len(left)} left)")
     return 0
 
 
@@ -177,7 +333,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def parser():
-    p = _Parser(prog="graph.py", description="Flow diagrams: validate, render, import a trace.")
+    p = _Parser(prog="graph.py", description="Flow diagrams: validate, render, pin sources, import a trace.")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     v = sub.add_parser("validate", help="check an IR file")
     v.add_argument("ir")
@@ -188,6 +344,12 @@ def parser():
     rd.add_argument("-o", "--output", required=True)
     rd.add_argument("--repo-root")
     rd.add_argument("--theme", choices=("dark", "light"))
+    rd.add_argument("--changed-since", metavar="REV")
+    rp = sub.add_parser("repin", help="pin each cited source, move citations whose lines moved")
+    rp.add_argument("ir")
+    rp.add_argument("--repo-root", required=True)
+    rp.add_argument("-o", "--output", required=True)
+    rp.add_argument("--accept-changed", action="store_true")
     t = sub.add_parser("from-trace", help="convert a call trace to an IR file")
     t.add_argument("trace")
     t.add_argument("-o", "--output", required=True)
@@ -200,7 +362,8 @@ def main(argv):
         print("FAIL\n" + "\n".join(found) if found else "PASS: graph self-test")
         return 1 if found else 0
     args = parser().parse_args(argv)
-    return {"validate": cmd_validate, "render": cmd_render, "from-trace": cmd_from_trace}[args.cmd](args)
+    return {"validate": cmd_validate, "render": cmd_render, "repin": cmd_repin,
+            "from-trace": cmd_from_trace}[args.cmd](args)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -308,7 +471,8 @@ def self_test():
                 for rid in re.findall(r'<g class="route[^"]* return"([^>]*)>', svg_text):
                     if "data-k=" not in rid:
                         problems.append(f"{tag}: a return arrow has no data-k, so the walkthrough would not highlight it")
-                if sorted(data.get("stats", {})) != ["checked", "external", "unproven"]:
+                if sorted(data.get("stats", {})) != ["checked", "dev", "external", "planned", "since", "stale", "touched",
+                                                     "unproven"]:
                     problems.append(f"{tag}: panel data lacks the legend counts")
                 if "paint-order:stroke" not in svg_text:
                     problems.append(f"{tag}: svg text has no background halo")
@@ -344,7 +508,7 @@ def self_test():
         # invalid fixtures: exit 1 and nothing written
         for f in sorted((TESTS / "invalid").glob("*.json")):
             rule = f.stem.split("--")[0]
-            extra = ["--repo-root", str(root)] if rule.startswith("source-") or rule == "edge-without-source" else []
+            extra = ["--repo-root", str(root)] if rule.startswith("source-") or rule in val.ROOT_RULES else []
             target = out / f"invalid-{f.stem}.html"
             code, text_out, text_err = run(["render", str(f), "-o", str(target)] + extra)
             if rule in WARNING_RULES:
@@ -524,6 +688,8 @@ def self_test():
             if code != 2 or tout.exists() or not se.strip():
                 problems.append(f"from-trace on {why}: exit {code}, written {tout.exists()}")
 
+        problems += _feature_tests(tmp, out)
+
         # nothing was written under the scratch repo root, and nothing else is left behind
         if tree_checksum(root) != before:
             problems.append("the repo root changed during validate and render")
@@ -532,6 +698,183 @@ def self_test():
             problems.append(f"temp files left behind: {leftovers}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    return problems
+
+
+def _svgs(text):
+    return re.findall(r"<svg class=\"flow\"[^>]*>.*?</svg>", text, re.S)
+
+
+def _feature_tests(tmp, out):
+    """Pins and repin, --changed-since on a scratch git repo, the developer view and planned items."""
+    problems = []
+    # the developer view: a second, hidden drawing with the same walkthrough indexes and its own marker ids
+    page = out / "dev.html"
+    code, so, se = run(["render", str(TESTS / "valid" / "sequence-dev-labels.json"), "-o", str(page)])
+    text = page.read_text(encoding="utf-8") if page.exists() else ""
+    svgs = _svgs(text)
+    if code != 0 or len(svgs) != 2 or " hidden " not in svgs[1].split(">", 1)[0] + " ":
+        problems.append(f"dev view: want two drawings, the second hidden ({code}, {len(svgs)}) {so} {se}")
+    else:
+        ks = [sorted(set(re.findall(r'data-k="(\d+)"', x))) for x in svgs]
+        ids = re.findall(r'\bid="([^"]+)"', text)
+        if ks[0] != ks[1]:
+            problems.append(f"dev view: walkthrough indexes differ between drawings: {ks}")
+        if len(ids) != len(set(ids)):
+            problems.append("dev view: an id is used twice in the page")
+        if "INSERT INTO orders" not in svgs[1] or "INSERT INTO orders" in svgs[0]:
+            problems.append("dev view: the developer label is not in the second drawing only")
+        data = _panel_data(text)
+        if not data["stats"]["dev"] or not any(it.get("dev_label") for it in data["items"]):
+            problems.append("dev view: panel data lacks the developer labels")
+    one = out / "one.html"
+    run(["render", str(TESTS / "valid" / "sequence-basic.json"), "-o", str(one)])
+    if len(_svgs(one.read_text(encoding="utf-8"))) != 1:
+        problems.append("a diagram without developer labels has more than one drawing")
+    # a layout error in the developer view alone refuses the render
+    saved, calls = geo.check, []
+    def second_bad(layout):
+        calls.append(1)
+        return [ir.diag("error", "route-through-node", "x", "test")] if len(calls) == 2 else saved(layout)
+    geo.check = second_bad
+    try:
+        bad_dev = out / "bad-dev.html"
+        code, so, _ = run(["render", str(TESTS / "valid" / "sequence-dev-labels.json"), "-o", str(bad_dev)])
+    finally:
+        geo.check = saved
+    if code != 1 or bad_dev.exists() or "developer view: " not in so:
+        problems.append(f"a layout error in the developer view is not refused: {code} {so!r}")
+
+    # planned items: their own style, never unproven, counted, no source warning
+    (tmp / "planned").mkdir()
+    root = val.scratch_repo(tmp / "planned")
+    page = out / "planned.html"
+    code, so, se = run(["render", str(TESTS / "valid" / "sequence-planned.json"), "-o", str(page), "--repo-root", str(root)])
+    text = page.read_text(encoding="utf-8") if page.exists() else ""
+    if code != 0 or "edge-without-source" in so + se:
+        problems.append(f"planned render: {code} {so} {se}")
+    else:
+        svg = _svgs(text)[0]
+        styles = re.findall(r'<g class="route (\w+)[^"]*"[^>]*data-ref="steps\[(\d+)\]"', svg)
+        if {st for st, i in styles if i in ("1", "2")} != {"planned"} or "unproven" in {st for st, _ in styles}:
+            problems.append(f"planned steps are not drawn planned: {styles}")
+        if 'class="actor planned"' not in svg or _panel_data(text)["stats"]["planned"] != 3:
+            problems.append(f"planned participant or count wrong: {_panel_data(text)['stats']}")
+    page = out / "wplanned.html"
+    run(["render", str(TESTS / "valid" / "workflow-planned.json"), "-o", str(page)])
+    text = page.read_text(encoding="utf-8") if page.exists() else ""
+    if 'class="node box planned"' not in text or len(_svgs(text)) != 2:
+        problems.append("a planned workflow node is not drawn planned, or its developer view is missing")
+
+    # pins: repin pins, a move fails validate until repin moves it, a change warns until accepted
+    if shutil.which("git") is None:
+        print("note: pin and --changed-since cases not run (no git)", file=sys.stderr)
+        return problems
+    repo = tmp / "pins"
+    (repo / "src").mkdir(parents=True)
+    body = ["def a():", "    return 1", "", "API_KEY = 'abcd1234efgh5678'", "", "def save(db):", "    db.write()", "",
+            "def mail():", "    send()"]
+    (repo / "src" / "app.py").write_text("\n".join(body) + "\n")
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.invalid", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, env=env)
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "one")
+    ir_path = tmp / "pins.json"
+    ir_path.write_text(json.dumps({"kind": "sequence", "title": "Pins", "participants": [
+        {"id": "api", "label": "API"}, {"id": "db", "label": "DB"}, {"id": "mail", "label": "Mail", "external": True}],
+        "edges": [{"from": "api", "to": "db", "sources": [{"path": "src/app.py", "line": 6, "end_line": 7},
+                                                            {"path": "src/app.py", "line": 4}]},
+                  {"from": "api", "to": "mail", "sources": [{"path": "src/app.py", "line": 9}]}],
+        "steps": [{"from": "api", "to": "db", "label": "save"}, {"from": "api", "to": "mail", "label": "mail"}]}))
+    before = ir_path.read_text()
+    code, so, se = run(["repin", str(ir_path), "--repo-root", str(repo), "-o", str(ir_path)])
+    pinned = json.loads(ir_path.read_text())
+    pins = [s.get("pin") for e in pinned["edges"] for s in e["sources"]]
+    if code != 0 or not all(pins) or "abcd1234" in ir_path.read_text() or "3 pinned" not in so:
+        problems.append(f"repin did not pin every source: {code} {so} {se} {pins}")
+    code, so, _ = run(["validate", str(ir_path), "--repo-root", str(repo)])
+    if code != 0 or re.search(r"^(error|warning) ", so, re.M):
+        problems.append(f"a freshly pinned diagram does not validate cleanly: {so}")
+    # a new secret value on the pinned line changes nothing; two lines added on top move every citation
+    (repo / "src" / "app.py").write_text("\n".join(["import os", ""] + body[:3] + ["API_KEY = 'zzzz9999yyyy8888'"]
+                                                   + body[4:]) + "\n")
+    code, so, _ = run(["validate", str(ir_path), "--repo-root", str(repo)])
+    if code != 1 or so.count("error source-moved") != 3 or "now at line 8" not in so:
+        problems.append(f"moved citations not reported: {code} {so!r}")
+    page = out / "moved.html"
+    code, _, _ = run(["render", str(ir_path), "-o", str(page), "--repo-root", str(repo)])
+    if code != 1 or page.exists():
+        problems.append("render does not refuse a moved citation")
+    code, so, _ = run(["repin", str(ir_path), "--repo-root", str(repo), "-o", str(ir_path)])
+    moved = json.loads(ir_path.read_text())["edges"][0]["sources"][0]
+    if code != 0 or (moved["line"], moved["end_line"]) != (8, 9) or "3 moved" not in so:
+        problems.append(f"repin did not move the citations: {so} {moved}")
+    # an edit inside a pinned range warns, shows on the page, and stays until accepted
+    lines = (repo / "src" / "app.py").read_text().splitlines()
+    lines[8] = "    db.write(fast=True)"
+    (repo / "src" / "app.py").write_text("\n".join(lines) + "\n")
+    code, so, se = run(["render", str(ir_path), "-o", str(page), "--repo-root", str(repo)])
+    data = _panel_data(page.read_text(encoding="utf-8")) if page.exists() else None
+    if code != 0 or "source-changed" not in so + se or not data or data["stats"]["stale"] != 1 \
+            or not data["items"][0]["stale"]:
+        problems.append(f"a changed citation is not warned about and marked: {code} {so} {se}")
+    code, _, se = run(["repin", str(ir_path), "--repo-root", str(repo), "-o", str(ir_path)])
+    code2, so2, _ = run(["validate", str(ir_path), "--repo-root", str(repo)])
+    if "changed since pinned" not in se or "source-changed" not in so2:
+        problems.append("repin without --accept-changed took the change")
+    run(["repin", str(ir_path), "--repo-root", str(repo), "-o", str(ir_path), "--accept-changed"])
+    code, so, _ = run(["validate", str(ir_path), "--repo-root", str(repo)])
+    if code != 0 or re.search(r"^(error|warning) ", so, re.M):
+        problems.append(f"repin --accept-changed did not take the change: {so}")
+    # repin refuses a diagram with other errors and writes nothing; it needs a repo root
+    bad = tmp / "bad-pins.json"
+    bad.write_text(before.replace('"title"', '"bogus": 1, "title"'))
+    target = tmp / "bad-out.json"
+    code, so, _ = run(["repin", str(bad), "--repo-root", str(repo), "-o", str(target)])
+    if code != 1 or target.exists() or "unknown-field" not in so:
+        problems.append(f"repin of an invalid diagram: exit {code}, written {target.exists()}")
+    if run(["repin", str(ir_path), "-o", str(target)])[0] != 2 or target.exists():
+        problems.append("repin without --repo-root is not a usage error")
+
+    # --changed-since: only the steps whose cited lines changed are marked; untracked files count as new
+    git("add", "-A")
+    git("commit", "-q", "-m", "two")
+    lines = (repo / "src" / "app.py").read_text().splitlines()
+    lines[10] = "def mail(to):"
+    (repo / "src" / "app.py").write_text("\n".join(lines) + "\n")
+    page = out / "since.html"
+    code, so, se = run(["render", str(ir_path), "-o", str(page), "--repo-root", str(repo), "--changed-since", "HEAD"])
+    text = page.read_text(encoding="utf-8") if page.exists() else ""
+    data = _panel_data(text) if text else None
+    if code != 0 or not data or [it["touched"] for it in data["items"]] != [False, True] \
+            or data["stats"]["since"] != "HEAD" or data["stats"]["touched"] != 1:
+        problems.append(f"--changed-since marks the wrong steps: {code} {so} {se} "
+                        f"{[it['touched'] for it in data['items']] if data else None}")
+    elif not re.search(r'class="route solid changed"[^>]*data-ref="steps\[1\]"', text) \
+            or re.search(r'class="route [^"]*changed[^"]*"[^>]*data-ref="steps\[0\]"', text):
+        problems.append("--changed-since draws the wrong route green")
+    (repo / "src" / "new.py").write_text("x = 1\n")
+    keep = tree_checksum(repo / "src"), git("status", "--porcelain").stdout
+    nir = tmp / "new.json"
+    nir.write_text(json.dumps({"kind": "workflow", "title": "n", "nodes": [
+        {"id": "a", "label": "A", "shape": "start", "sources": [{"path": "src/new.py", "line": 1}]},
+        {"id": "b", "label": "B", "sources": [{"path": "src/app.py", "line": 1}]}], "links": [{"from": "a", "to": "b"}]}))
+    page = out / "since-new.html"
+    code, so, se = run(["render", str(nir), "-o", str(page), "--repo-root", str(repo), "--changed-since", "HEAD"])
+    text = page.read_text(encoding="utf-8") if page.exists() else ""
+    if code != 0 or 'class="node start changed"' not in text or 'class="node box changed"' in text:
+        problems.append(f"an untracked cited file is not marked changed: {code} {so} {se}")
+    for argv, why in ((["--changed-since", "HEAD"], "no repo root"), (["--repo-root", str(repo), "--changed-since", "-x"], "option-shaped rev"),
+                      (["--repo-root", str(repo), "--changed-since", "nope"], "unknown rev"),
+                      (["--repo-root", str(tmp / "planned" / "repo"), "--changed-since", "HEAD"], "not a git repo")):
+        target = out / "since-bad.html"
+        code, _, se = run(["render", str(ir_path), "-o", str(target)] + argv)
+        if code != 2 or target.exists() or "Traceback" in se:
+            problems.append(f"--changed-since with {why}: exit {code}, written {target.exists()}")
+    if (tree_checksum(repo / "src"), git("status", "--porcelain").stdout) != keep:
+        problems.append("--changed-since changed the work tree or the git state")
     return problems
 
 

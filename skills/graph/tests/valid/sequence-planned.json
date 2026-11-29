@@ -1,0 +1,64 @@
+{
+  "kind": "sequence",
+  "title": "Refunds (planned)",
+  "subtitle": "refund service not built yet",
+  "participants": [
+    {
+      "id": "buyer",
+      "label": "Buyer",
+      "external": true
+    },
+    {
+      "id": "api",
+      "label": "API"
+    },
+    {
+      "id": "refund",
+      "label": "Refund service",
+      "planned": true
+    },
+    {
+      "id": "pay",
+      "label": "Payments",
+      "external": true
+    }
+  ],
+  "edges": [
+    {
+      "from": "api",
+      "to": "refund",
+      "label": "ask refund",
+      "planned": true
+    },
+    {
+      "from": "refund",
+      "to": "pay",
+      "label": "refund charge",
+      "planned": true
+    }
+  ],
+  "steps": [
+    {
+      "from": "buyer",
+      "to": "api",
+      "label": "ask for a refund"
+    },
+    {
+      "from": "api",
+      "to": "refund",
+      "label": "open refund",
+      "kind": "call-return"
+    },
+    {
+      "from": "refund",
+      "to": "pay",
+      "label": "refund the card"
+    },
+    {
+      "from": "pay",
+      "to": "refund",
+      "label": "webhook: refunded",
+      "kind": "async"
+    }
+  ]
+}

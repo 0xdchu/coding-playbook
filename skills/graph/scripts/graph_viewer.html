@@ -15,6 +15,7 @@ header .kind{padding:1px 10px;border:1px solid var(--accent);border-radius:10px;
 main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:minmax(0,1fr);gap:0}
 #stage{padding:12px;overflow:auto;min-height:0}
 #stage svg.flow{display:block;margin:0 auto;max-width:none}
+#stage svg.flow[hidden]{display:none}
 aside{border-left:1px solid var(--edge);background:var(--panel);padding:16px;overflow:auto;min-height:0}
 aside h2{margin:0 0 4px;font-size:16px}
 aside h3{margin:14px 0 6px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
@@ -35,6 +36,11 @@ aside .legend .call{color:var(--fg)}
 aside .legend .async{color:var(--fg)}
 aside .legend .unproven{color:var(--muted)}
 aside .legend .accent{color:var(--accent)}
+aside .legend .planned{color:#9a6ee8}
+aside .legend .changed{color:#2ea043}
+aside .src .badge{margin:0 0 0 8px}
+aside .badge.planned{border-color:#9a6ee8;color:#9a6ee8}
+aside .badge.changed{border-color:#2ea043;color:#2ea043}
 aside .counts{margin:0;padding:0;list-style:none;color:var(--muted)}
 kbd{border:1px solid var(--edge);border-radius:4px;padding:0 5px;font-size:12px}
 svg.flow [data-k]{cursor:pointer}
@@ -46,7 +52,7 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
 </style>
 </head>
 <body>
-<header><span class="kind" id="kind"></span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> walk through &middot; click a step &middot; <kbd>Esc</kbd> leave &middot; <kbd>T</kbd> theme &middot; <kbd>E</kbd> export SVG</span></header>
+<header><span class="kind" id="kind"></span><span><kbd>&larr;</kbd> <kbd>&rarr;</kbd> walk through &middot; click a step &middot; <kbd>Esc</kbd> leave &middot; <kbd>T</kbd> theme &middot; <kbd>E</kbd> export SVG<span id="devkey" hidden> &middot; <kbd>D</kbd> developer labels</span></span><span class="kind" id="view" hidden></span></header>
 <main>
 <div id="stage">{{SVG}}</div>
 <aside id="panel" aria-live="polite"></aside>
@@ -57,7 +63,9 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
   "use strict";
   var data = JSON.parse(document.getElementById("flow-data").textContent);
   var items = data.items || [];
-  var svg = document.querySelector("svg.flow");
+  var svgs = document.querySelectorAll("svg.flow");
+  var svg = svgs[0];
+  var st0 = data.stats || {};
   var panel = document.getElementById("panel");
   var stage = document.getElementById("stage");
   var cur = -1;
@@ -91,6 +99,8 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
       ul.appendChild(legendRow("call", "filled", "solid arrow: flows to the next node"));
     }
     ul.appendChild(legendRow("accent", "filled", "accent: emphasised"));
+    if (st.planned) ul.appendChild(legendRow("planned", "dashed filled", "purple dotted: planned, not built yet"));
+    if (st.since) ul.appendChild(legendRow("changed", "filled", "green: cited code changed since " + st.since));
     panel.appendChild(ul);
     panel.appendChild(el("h3", "", "Counts"));
     var counts = el("ul", "counts");
@@ -101,17 +111,25 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
         st.checked ? (st.unproven || 0) + " unproven edges"
                    : "not checked against code (no --repo-root)"));
     }
+    if (st.planned) counts.appendChild(el("li", "", st.planned + " planned (not built yet)"));
+    if (st.since) counts.appendChild(el("li", "", st.touched + " changed since " + st.since));
+    if (st.stale) counts.appendChild(el("li", "", st.stale + " with code changed since it was pinned"));
     panel.appendChild(counts);
   }
 
   function showItem(it) {
     panel.textContent = "";
     var kindName = data.kind === "workflow" ? "Node " : "Step ";
-    panel.appendChild(el("h2", "", kindName + it.number + ": " + it.label));
-    panel.appendChild(el("p", "meta", "kind: " + it.kind + (it.route ? " | " + it.route : "") +
+    panel.appendChild(el("h2", "", kindName + it.number + ": " + (devView && it.dev_label ? it.dev_label : it.label)));
+    var route = devView && it.dev_route ? it.dev_route : it.route;
+    panel.appendChild(el("p", "meta", "kind: " + it.kind + (route ? " | " + route : "") +
       " | " + (it.k + 1) + " of " + items.length));
     if (it.unproven) panel.appendChild(el("span", "badge warn", "unproven: no proven source for this call"));
     if (it.external) panel.appendChild(el("span", "badge warn", "external"));
+    if (it.planned) panel.appendChild(el("span", "badge planned", "planned: not built yet"));
+    if (it.touched) panel.appendChild(el("span", "badge changed", "changed since " + st0.since));
+    if (it.stale) panel.appendChild(el("span", "badge warn", "cited code changed since pinned: check this step"));
+    if (it.dev_label) panel.appendChild(el("p", "meta", (devView ? "plain label: " + it.label : "developer label: " + it.dev_label)));
     if (it.detail) panel.appendChild(el("p", "", it.detail));
     if (it.note) panel.appendChild(el("p", "", it.note));
     (it.sources || []).forEach(function (s) {
@@ -119,6 +137,8 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
       var row = el("div", "src");
       row.appendChild(el("code", "", where));
       if (s.label) row.appendChild(document.createTextNode(" " + s.label));
+      if (s.touched) row.appendChild(el("span", "badge changed", "in the diff"));
+      if (s.changed) row.appendChild(el("span", "badge warn", "changed since pinned"));
       panel.appendChild(row);
       if (s.snippet !== null && s.snippet !== undefined) panel.appendChild(el("pre", "", s.snippet));
       else panel.appendChild(el("p", "hint", "not verified (no repo root was given)"));
@@ -142,11 +162,28 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
   }
 
   function mark(k) {
-    var all = svg.querySelectorAll("[data-k]");
-    for (var i = 0; i < all.length; i++) {
-      all[i].classList.toggle("active", k >= 0 && all[i].getAttribute("data-k") === String(k));
+    for (var v = 0; v < svgs.length; v++) {
+      var all = svgs[v].querySelectorAll("[data-k]");
+      for (var i = 0; i < all.length; i++) {
+        all[i].classList.toggle("active", k >= 0 && all[i].getAttribute("data-k") === String(k));
+      }
+      svgs[v].classList.toggle("walking", k >= 0);
     }
-    svg.classList.toggle("walking", k >= 0);
+  }
+
+  var devView = false;
+  function toggleView() {
+    if (svgs.length < 2) return;
+    devView = !devView;
+    // SVG elements have no .hidden property: set the attribute itself
+    svgs[devView ? 0 : 1].setAttribute("hidden", "");
+    svgs[devView ? 1 : 0].removeAttribute("hidden");
+    svg = svgs[devView ? 1 : 0];
+    var tag = document.getElementById("view");
+    tag.hidden = !devView;
+    tag.textContent = devView ? "developer labels" : "";
+    fit();
+    if (cur >= 0) show(cur); else showHint();
   }
 
   function show(k) {
@@ -167,11 +204,12 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
   function exportSvg() {
     var clone = svg.cloneNode(true);
     clone.classList.remove("walking");
+    clone.removeAttribute("hidden");
     var act = clone.querySelectorAll(".active");
     for (var i = 0; i < act.length; i++) act[i].classList.remove("active");
     var cs = getComputedStyle(svg), style = "";
     ["--c-bg", "--c-fg", "--c-muted", "--c-border", "--c-box", "--c-line", "--c-accent", "--c-unproven",
-     "--c-frame", "--c-tab", "--c-pill", "--c-dec"].forEach(function (n) {
+     "--c-frame", "--c-tab", "--c-pill", "--c-dec", "--c-planned", "--c-changed"].forEach(function (n) {
       style += n + ":" + cs.getPropertyValue(n).trim() + ";";
     });
     clone.setAttribute("style", style);
@@ -187,7 +225,7 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
     setTimeout(function () { drop.call(URL, link.href); }, 1000);
   }
 
-  svg.addEventListener("click", function (ev) {
+  for (var v = 0; v < svgs.length; v++) svgs[v].addEventListener("click", function (ev) {
     var t = ev.target.closest ? ev.target.closest("[data-k]") : null;
     if (t) show(parseInt(t.getAttribute("data-k"), 10));
   });
@@ -208,9 +246,12 @@ svg.flow .active.node .sh{stroke:var(--c-accent);stroke-width:2.5}
       leave();
     } else if (key === "e" || key === "E") {
       exportSvg();
+    } else if (key === "d" || key === "D") {
+      toggleView();
     }
   });
 
+  document.getElementById("devkey").hidden = svgs.length < 2;
   document.getElementById("kind").textContent = data.kind === "workflow" ? "Workflow" : "Sequence";
   window.addEventListener("resize", fit);
   if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);

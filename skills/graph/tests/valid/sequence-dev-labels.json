@@ -1,0 +1,64 @@
+{
+  "kind": "sequence",
+  "title": "Checkout",
+  "participants": [
+    {
+      "id": "buyer",
+      "label": "Buyer",
+      "external": true
+    },
+    {
+      "id": "api",
+      "label": "Shop server",
+      "dev_label": "api/server.ts (Express)"
+    },
+    {
+      "id": "db",
+      "label": "Orders",
+      "dev_label": "Postgres orders table"
+    }
+  ],
+  "edges": [
+    {
+      "from": "api",
+      "to": "db",
+      "label": "insert"
+    }
+  ],
+  "steps": [
+    {
+      "from": "buyer",
+      "to": "api",
+      "label": "place order",
+      "dev_label": "POST /api/orders"
+    },
+    {
+      "fragment": "alt",
+      "branches": [
+        {
+          "label": "in stock",
+          "steps": [
+            {
+              "from": "api",
+              "to": "db",
+              "label": "save the order",
+              "dev_label": "INSERT INTO orders (user_id, total, status) RETURNING id"
+            }
+          ]
+        },
+        {
+          "label": "sold out",
+          "steps": [
+            {
+              "from": "api",
+              "to": "api",
+              "label": "say sorry",
+              "kind": "self",
+              "dev_label": "res.status(409).json({error})"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
