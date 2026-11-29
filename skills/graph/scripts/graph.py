@@ -89,50 +89,54 @@ def _git(root, *argv):
                           errors="replace", timeout=60, stdin=subprocess.DEVNULL)
 
 
-def changed_lines(root, rev):
-    """{path relative to root: set of new-side line numbers, or None for a whole new file} between rev and the work tree
-    (staged, unstaged and untracked), or raises ValueError. git only reads: rev-parse, diff and ls-files."""
+def _rel(path):
+    """A cited path as git prints it relative to the repo root: forward slashes, no '.' or empty parts."""
+    return "/".join(p for p in path.replace("\\", "/").split("/") if p not in ("", "."))
+
+
+def changed_lines(root, rev, paths):
+    """{cited path: set of new-side line numbers, or None for a whole new (untracked) file} for the cited paths that
+    differ between rev and the work tree (staged, unstaged and untracked), or raises ValueError. git only reads:
+    rev-parse, diff and ls-files. Names come NUL-separated and each file is diffed alone through a literal pathspec,
+    so no name is ever parsed out of a patch header; only hunk headers (the one patch line that starts with '@@') are
+    read."""
     if not REV.fullmatch(rev or ""):
         raise ValueError(f"--changed-since {rev!r} is not a revision name")
+    diff_opts = ("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative")
     try:
         got = _git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", rev + "^{commit}")
+        if got.returncode != 0:
+            raise ValueError(f"--changed-since {rev!r} is not a commit in {root}")
+        sha = got.stdout.strip()
+        names = _git(root, *diff_opts, "--name-only", "-z", sha, "--")
+        new = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
+        if names.returncode != 0 or new.returncode != 0:
+            raise ValueError(f"git diff failed: {(names.stderr or new.stderr).strip()[:200]}")
+        out = {}
+        untracked = set(new.stdout.split("\0"))
+        differ = set(names.stdout.split("\0"))
+        for path in sorted(paths):
+            if path in untracked:
+                out[path] = None
+            elif path in differ:
+                one = _git(root, *diff_opts, "--unified=0", sha, "--", ":(literal)" + path)
+                if one.returncode != 0:
+                    raise ValueError(f"git diff of {path!r} failed: {one.stderr.strip()[:200]}")
+                lines = out.setdefault(path, set())
+                for m in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", one.stdout, re.M):
+                    start, count = int(m.group(1)), int(m.group(2) or 1)
+                    # a pure deletion after line `start`: the lines on both sides of the gap count as touched
+                    lines.update(range(start, start + count) if count else (start, start + 1))
+        return out
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ValueError(f"cannot run git: {e}")
-    if got.returncode != 0:
-        raise ValueError(f"--changed-since {rev!r} is not a commit in {root}")
-    sha = got.stdout.strip()
-    diff = _git(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--relative",
-                "--unified=0", "--src-prefix=a/", "--dst-prefix=b/", sha, "--")
-    if diff.returncode != 0:
-        raise ValueError(f"git diff failed: {diff.stderr.strip()[:200]}")
-    out, cur = {}, None
-    for line in diff.stdout.splitlines():
-        if line.startswith("+++ "):
-            name = line[4:]
-            if name.startswith('"') and name.endswith('"'):
-                name = name[1:-1]
-            cur = name[2:] if name.startswith("b/") else None
-            if cur is not None:
-                out.setdefault(cur, set())
-        elif line.startswith("@@") and cur is not None:
-            m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", line)
-            if m:
-                start, count = int(m.group(1)), int(m.group(2) or 1)
-                # a pure deletion after line `start`: the lines on both sides of the gap count as touched
-                out[cur].update(range(start, start + count) if count else (start, start + 1))
-    new = _git(root, "ls-files", "--others", "--exclude-standard", "-z")
-    if new.returncode == 0:
-        for name in new.stdout.split("\0"):
-            if name:
-                out[name] = None
-    return out
 
 
 def mark_touched(d, changed):
     """Set .touched on every source whose cited lines are in the changed map; the number of sources touched."""
     n = 0
     for s in val.all_sources(d):
-        rel = "/".join(p for p in s.path.replace("\\", "/").split("/") if p not in ("", "."))
+        rel = _rel(s.path)
         if rel in changed:
             lines = changed[rel]
             s.touched = lines is None or any(x in lines for x in range(s.line, (s.end_line or s.line) + 1))
@@ -209,20 +213,17 @@ def cmd_render(args):
         return bad
     if args.changed_since is not None and root is None:
         return _usage("--changed-since needs --repo-root (the git repo the sources are in)")
-    changed = None
-    if args.changed_since is not None:
-        try:
-            changed = changed_lines(root, args.changed_since)
-        except ValueError as e:
-            return _usage(str(e))
     d, diags = val.load(args.ir, root)
     errors = [x for x in diags if x["severity"] == "error"]
     for x in diags:
         print(_line(x), file=sys.stdout if x["severity"] == "error" else sys.stderr)
     if errors or d is None:
         return 1
-    if changed is not None:
-        mark_touched(d, changed)
+    if args.changed_since is not None:
+        try:
+            mark_touched(d, changed_lines(root, args.changed_since, {_rel(s.path) for s in val.all_sources(d)}))
+        except ValueError as e:
+            return _usage(str(e))
     layout = make_layout(d, strict=root is not None)
     dv = dev_view(d)
     views = [("", layout)] + ([("developer view: ", make_layout(dv, strict=root is not None))] if dv else [])
@@ -727,6 +728,18 @@ def _feature_tests(tmp, out):
         data = _panel_data(text)
         if not data["stats"]["dev"] or not any(it.get("dev_label") for it in data["items"]):
             problems.append("dev view: panel data lacks the developer labels")
+        pairs = [sorted(set(re.findall(r'<g class="route[^"]*" data-ref="([^"]+)" data-k="(\d+)"', x))) for x in svgs]
+        if not pairs[0] or pairs[0] != pairs[1]:
+            problems.append(f"dev view: a step has another walkthrough index in the developer drawing: {pairs}")
+    # ref_k numbers a drawing by another order: reversed indexes come out reversed, ref by ref
+    d, _ = val.load(TESTS / "valid" / "workflow-planned.json")
+    lay = make_layout(d, False)
+    items, _ = graph_svg.walkthrough(lay, d)
+    flip = {it["ref"]: len(items) - 1 - it["k"] for it in items}
+    drawn = re.findall(r'<g class="node[^"]*" data-ref="([^"]+)" data-k="(\d+)"', graph_svg.to_svg(lay, d, ref_k=flip))
+    at = {n.id: n.at for n in d.nodes}
+    if not drawn or any(int(k) != flip[at[ref]] for ref, k in drawn):
+        problems.append(f"to_svg ref_k does not renumber the drawing by ref: {drawn}")
     one = out / "one.html"
     run(["render", str(TESTS / "valid" / "sequence-basic.json"), "-o", str(one)])
     if len(_svgs(one.read_text(encoding="utf-8"))) != 1:
@@ -772,8 +785,9 @@ def _feature_tests(tmp, out):
         return problems
     repo = tmp / "pins"
     (repo / "src").mkdir(parents=True)
-    body = ["def a():", "    return 1", "", "API_KEY = 'abcd1234efgh5678'", "", "def save(db):", "    db.write()", "",
-            "def mail():", "    send()"]
+    body = ["def place_order(request):", "    return save_order(request)", "", "API_KEY = 'abcd1234efgh5678'", "",
+            "def save_order(db, order):", "    db.write_order(order)", "", "def mail_receipt(order):",
+            "    send_receipt(order)"]
     (repo / "src" / "app.py").write_text("\n".join(body) + "\n")
     env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@example.invalid", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -797,23 +811,33 @@ def _feature_tests(tmp, out):
     code, so, _ = run(["validate", str(ir_path), "--repo-root", str(repo)])
     if code != 0 or re.search(r"^(error|warning) ", so, re.M):
         problems.append(f"a freshly pinned diagram does not validate cleanly: {so}")
-    # a new secret value on the pinned line changes nothing; two lines added on top move every citation
+    # a new secret value on the pinned line changes nothing
+    (repo / "src" / "app.py").write_text("\n".join(body[:3] + ["API_KEY = 'zzzz9999yyyy8888'"] + body[4:]) + "\n")
+    code, so, _ = run(["validate", str(ir_path), "--repo-root", str(repo)])
+    if code != 0 or re.search(r"^(error|warning) ", so, re.M):
+        problems.append(f"a new secret value on a pinned line is reported: {so}")
+    # two lines added on top move the distinctive citations; the hidden one is never followed, so it reads as changed
     (repo / "src" / "app.py").write_text("\n".join(["import os", ""] + body[:3] + ["API_KEY = 'zzzz9999yyyy8888'"]
                                                    + body[4:]) + "\n")
-    code, so, _ = run(["validate", str(ir_path), "--repo-root", str(repo)])
-    if code != 1 or so.count("error source-moved") != 3 or "now at line 8" not in so:
+    code, so, se = run(["validate", str(ir_path), "--repo-root", str(repo)])
+    if code != 1 or so.count("error source-moved") != 2 or "now at line 8" not in so \
+            or "warning source-changed edges[0].sources[1]" not in so + se:
         problems.append(f"moved citations not reported: {code} {so!r}")
     page = out / "moved.html"
     code, _, _ = run(["render", str(ir_path), "-o", str(page), "--repo-root", str(repo)])
     if code != 1 or page.exists():
         problems.append("render does not refuse a moved citation")
-    code, so, _ = run(["repin", str(ir_path), "--repo-root", str(repo), "-o", str(ir_path)])
-    moved = json.loads(ir_path.read_text())["edges"][0]["sources"][0]
-    if code != 0 or (moved["line"], moved["end_line"]) != (8, 9) or "3 moved" not in so:
-        problems.append(f"repin did not move the citations: {so} {moved}")
+    code, so, se = run(["repin", str(ir_path), "--repo-root", str(repo), "-o", str(ir_path)])
+    fixed = json.loads(ir_path.read_text())
+    moved = fixed["edges"][0]["sources"][0]
+    if code != 0 or (moved["line"], moved["end_line"]) != (8, 9) or "2 moved" not in so or "1 left" not in so \
+            or fixed["edges"][0]["sources"][1]["line"] != 4:
+        problems.append(f"repin did not move the citations: {so} {se} {moved}")
+    fixed["edges"][0]["sources"][1]["line"] = 6        # the hidden line is moved by hand, as SKILL.md says
+    ir_path.write_text(json.dumps(fixed))
     # an edit inside a pinned range warns, shows on the page, and stays until accepted
     lines = (repo / "src" / "app.py").read_text().splitlines()
-    lines[8] = "    db.write(fast=True)"
+    lines[8] = "    db.write_order(order, fast=True)"
     (repo / "src" / "app.py").write_text("\n".join(lines) + "\n")
     code, so, se = run(["render", str(ir_path), "-o", str(page), "--repo-root", str(repo)])
     data = _panel_data(page.read_text(encoding="utf-8")) if page.exists() else None
@@ -842,7 +866,7 @@ def _feature_tests(tmp, out):
     git("add", "-A")
     git("commit", "-q", "-m", "two")
     lines = (repo / "src" / "app.py").read_text().splitlines()
-    lines[10] = "def mail(to):"
+    lines[10] = "def mail_receipt(order, to):"
     (repo / "src" / "app.py").write_text("\n".join(lines) + "\n")
     page = out / "since.html"
     code, so, se = run(["render", str(ir_path), "-o", str(page), "--repo-root", str(repo), "--changed-since", "HEAD"])
@@ -870,11 +894,62 @@ def _feature_tests(tmp, out):
                       (["--repo-root", str(repo), "--changed-since", "nope"], "unknown rev"),
                       (["--repo-root", str(tmp / "planned" / "repo"), "--changed-since", "HEAD"], "not a git repo")):
         target = out / "since-bad.html"
-        code, _, se = run(["render", str(ir_path), "-o", str(target)] + argv)
+        diagram = ir_path if why != "not a git repo" else TESTS / "valid" / "source-cited.json"
+        code, _, se = run(["render", str(diagram), "-o", str(target)] + argv)
         if code != 2 or target.exists() or "Traceback" in se:
             problems.append(f"--changed-since with {why}: exit {code}, written {target.exists()}")
     if (tree_checksum(repo / "src"), git("status", "--porcelain").stdout) != keep:
         problems.append("--changed-since changed the work tree or the git state")
+    return problems + _since_names(tmp, out, env)
+
+
+def _since_names(tmp, out, env):
+    """--changed-since with awkward names and patches: a space and a tab in a file name, an added line that looks like
+    a patch header, a pure deletion, an external diff tool in the repo config, and a root below the repo top."""
+    problems = []
+    repo = tmp / "names"
+    (repo / "src").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, env=env)
+    files = {"src/my file.py": 6, "src/tab\tname.py": 6, "src/del.py": 6, "src/far.py": 6, "src/[ab].py": 6, "src/a.py": 6}
+    for name in files:
+        (repo / name).write_text("".join(f"{Path(name).stem} {i}\n" for i in range(1, 9)))
+    git("init", "-q")
+    git("config", "diff.external", "false")     # --no-ext-diff must keep git's own patch
+    git("add", "-A")
+    git("commit", "-q", "-m", "one")
+    spaced = (repo / "src/my file.py").read_text().splitlines()
+    spaced[0:0] = ["++ b/src/far.py", "+++ b/src/far.py"]   # added lines that read like a header
+    spaced[7] = "changed"                                     # was line 6, now line 8
+    (repo / "src/my file.py").write_text("\n".join(spaced) + "\n")
+    tabbed = (repo / "src/tab\tname.py").read_text().splitlines()
+    tabbed[5] = "changed"
+    (repo / "src/tab\tname.py").write_text("\n".join(tabbed) + "\n")
+    dl = (repo / "src/del.py").read_text().splitlines()
+    del dl[6]                                                 # removes line 7: lines 6 and 7 count as touched
+    (repo / "src/del.py").write_text("\n".join(dl) + "\n")
+    far = (repo / "src/far.py").read_text().splitlines()
+    far[0] = "changed"                                        # far from the cited line 6
+    (repo / "src/far.py").write_text("\n".join(far) + "\n")
+    for name, i in (("src/a.py", 5), ("src/[ab].py", 0)):   # as a glob, "[ab].py" would also bring a.py's line 6
+        text = (repo / name).read_text().splitlines()
+        text[i] = "changed"
+        (repo / name).write_text("\n".join(text) + "\n")
+    cites = [("src/my file.py", 8), ("src/tab\tname.py", 6), ("src/del.py", 6), ("src/far.py", 6), ("src/[ab].py", 6)]
+    want = [True, True, True, False, False]
+    nodes = [{"id": f"n{i}", "label": f"N{i}", "sources": [{"path": p, "line": ln}]} for i, (p, ln) in enumerate(cites)]
+    nodes[0]["shape"] = "start"
+    diagram = {"kind": "workflow", "title": "names", "nodes": nodes,
+               "links": [{"from": f"n{i}", "to": f"n{i + 1}"} for i in range(len(nodes) - 1)]}
+    for label, root, prefix in (("top", repo, ""), ("subfolder", repo / "src", "src/")):
+        for n, (p, ln) in zip(diagram["nodes"], cites):
+            n["sources"][0]["path"] = p[len(prefix):]
+        ir_file, page = tmp / f"names-{label}.json", out / f"names-{label}.html"
+        ir_file.write_text(json.dumps(diagram))
+        code, so, se = run(["render", str(ir_file), "-o", str(page), "--repo-root", str(root), "--changed-since", "HEAD"])
+        data = _panel_data(page.read_text(encoding="utf-8")) if page.exists() else None
+        got = [it["touched"] for it in sorted(data["items"], key=lambda it: it["ref"])] if data else None
+        if code != 0 or got != want:
+            problems.append(f"--changed-since ({label} root) with awkward names: {code} {got}, want {want} {so} {se}")
     return problems
 
 

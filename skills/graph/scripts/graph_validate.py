@@ -219,6 +219,7 @@ def scratch_repo(tmp):
     root = tmp / "repo"
     root.mkdir()
     (root / "app.py").write_text("".join(f"line {i}\n" for i in range(1, 21)))
+    (root / "orders.py").write_text("def place_order(request):\n    return save_order(request)\n")
     (root / ".env").write_text("TOKEN=not-a-real-one\n")
     (root / "settings.py").write_text("DEBUG = True\nAPI_KEY = \"abcd1234efgh5678\"\nNAME = 'x'\n"
                                       "PASSWORD = (\n    \"hunter2hunter2\"\n)\n")

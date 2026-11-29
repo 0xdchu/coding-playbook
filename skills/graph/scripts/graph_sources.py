@@ -131,6 +131,7 @@ def read_lines(real):
 
 
 MOVE_SPAN = 50   # a pinned range longer than this is not searched for elsewhere in the file when it changed
+MOVE_CHARS = 16  # a range is searched for only when one of its shown lines has this many non-space characters
 
 
 def _normal(lines):
@@ -160,7 +161,11 @@ def locate(lines, src):
     span = last - src.line + 1
     if span > MOVE_SPAN:
         return "changed", src.line, now
-    starts = [s for s in range(1, len(norm) - span + 2) if _hash(norm[s - 1:s - 1 + span]) == src.pin]
+    # A range of hidden or short lines (a secret, `return None`, `}`) has twins all over a codebase: finding its hash
+    # once elsewhere does not mean it moved there, so only a range with a distinctive line is followed.
+    distinctive = lambda w: any(x != HIDDEN and len("".join(x.split())) >= MOVE_CHARS for x in w)
+    starts = [s for s in range(1, len(norm) - span + 2)
+              if _hash(norm[s - 1:s - 1 + span]) == src.pin and distinctive(norm[s - 1:s - 1 + span])]
     if len(starts) == 1:
         return "moved", starts[0], now
     if starts:
@@ -310,7 +315,8 @@ def self_test(tmp):
     if rules or not src.snippet or len(src.snippet) > LINE_CHARS + 2:
         problems.append("a very long line is not cut in the snippet")
     # pins: a hash of what a reader may see, found again after a move, never of a secret value
-    lines = ["a", "b", "API_KEY = 'abcd1234efgh5678'", "c", "d", "x", "x"]
+    lines = ["a", "b", "API_KEY = 'abcd1234efgh5678'", "c = combine(first, second)", "d", "x = compute_total(order)",
+             "x = compute_total(order)"]
     pin = lambda line, end=None: locate(lines, SimpleNamespace(line=line, end_line=end, pin=None))[2]
     p3, p45 = pin(3), pin(4, 5)
     if p3 != _hash([HIDDEN]):
@@ -327,4 +333,16 @@ def self_test(tmp):
         problems.append("a re-indented line counts as a change")
     if locate(["q"] + lines[1:], SimpleNamespace(line=1, end_line=None, pin=pin(1)))[0] != "changed":
         problems.append("an edited line is not changed")
+    # a deleted secret line with another hidden line left, and an edited short line with a twin: changed, never moved
+    gone = ["a", "b", "c", "d", "db_password = read()"]
+    if locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))[0] != "changed":
+        problems.append(f"a pinned secret line 'moves' to another hidden line: {locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))}")
+    short = ["def f():", "    return None", "def g():", "    return None"]
+    edited = short[:1] + ["    return 1"] + short[2:]
+    if locate(edited, SimpleNamespace(line=2, end_line=None, pin=_hash(["return None"])))[0] != "changed":
+        problems.append("an edited short line 'moves' to its twin")
+    long_range = [f"line number {i} of a long range" for i in range(MOVE_SPAN + 1)]
+    lr = SimpleNamespace(line=1, end_line=MOVE_SPAN + 1, pin=_hash([x.strip() for x in long_range]))
+    if locate(["new"] + long_range, SimpleNamespace(line=1, end_line=MOVE_SPAN + 1, pin=lr.pin))[0] != "changed":
+        problems.append("a range longer than MOVE_SPAN is searched for")
     return problems
