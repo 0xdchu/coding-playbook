@@ -150,7 +150,8 @@ def _hash(parts):
 
 def locate(lines, src):
     """Where src's pinned lines are now: (state, line, pin of the cited lines as they are).
-    state: 'unpinned', 'same', 'moved' (line = the one new start), 'ambiguous' (line = list of starts) or 'changed'."""
+    state: 'unpinned', 'same', 'moved' (line = the one new start), 'ambiguous' (line = list of starts), 'unsure' (line =
+    list of starts of a range too short or hidden to follow) or 'changed'."""
     norm = _normal(lines)
     last = src.end_line or src.line
     now = _hash(norm[src.line - 1:last])
@@ -164,12 +165,14 @@ def locate(lines, src):
     # A range of hidden or short lines (a secret, `return None`, `}`) has twins all over a codebase: finding its hash
     # once elsewhere does not mean it moved there, so only a range with a distinctive line is followed.
     distinctive = lambda w: any(x != HIDDEN and len("".join(x.split())) >= MOVE_CHARS for x in w)
-    starts = [s for s in range(1, len(norm) - span + 2)
-              if _hash(norm[s - 1:s - 1 + span]) == src.pin and distinctive(norm[s - 1:s - 1 + span])]
+    found = [s for s in range(1, len(norm) - span + 2) if _hash(norm[s - 1:s - 1 + span]) == src.pin]
+    starts = [s for s in found if distinctive(norm[s - 1:s - 1 + span])]
     if len(starts) == 1:
         return "moved", starts[0], now
     if starts:
         return "ambiguous", starts, now
+    if found:
+        return "unsure", found, now   # same hash elsewhere, but too short or hidden to say it moved there
     return "changed", src.line, now
 
 
@@ -213,6 +216,12 @@ def verify(root, src):
             out.append({"severity": "error", "rule": "source-moved", "path": src.at,
                         "message": f"'{src.path}' {cited} no longer holds the pinned lines; they appear at lines "
                                    f"{', '.join(map(str, where))}: cite the right one by hand"})
+        elif state == "unsure":
+            src.changed = True
+            out.append({"severity": "warning", "rule": "source-changed", "path": src.at,
+                        "message": f"'{src.path}' {cited} no longer holds the pinned lines; the same text is at line(s) "
+                                   f"{', '.join(map(str, where))}, but it is too short or hidden to follow: find where "
+                                   "the cited code is now and fix the line by hand, then graph.py repin"})
         elif state == "changed":
             src.changed = True
             out.append({"severity": "warning", "rule": "source-changed", "path": src.at,
@@ -335,11 +344,11 @@ def self_test(tmp):
         problems.append("an edited line is not changed")
     # a deleted secret line with another hidden line left, and an edited short line with a twin: changed, never moved
     gone = ["a", "b", "c", "d", "db_password = read()"]
-    if locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))[0] != "changed":
+    if locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))[:2] != ("unsure", [5]):
         problems.append(f"a pinned secret line 'moves' to another hidden line: {locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))}")
     short = ["def f():", "    return None", "def g():", "    return None"]
     edited = short[:1] + ["    return 1"] + short[2:]
-    if locate(edited, SimpleNamespace(line=2, end_line=None, pin=_hash(["return None"])))[0] != "changed":
+    if locate(edited, SimpleNamespace(line=2, end_line=None, pin=_hash(["return None"])))[:2] != ("unsure", [4]):
         problems.append("an edited short line 'moves' to its twin")
     long_range = [f"line number {i} of a long range" for i in range(MOVE_SPAN + 1)]
     lr = SimpleNamespace(line=1, end_line=MOVE_SPAN + 1, pin=_hash([x.strip() for x in long_range]))

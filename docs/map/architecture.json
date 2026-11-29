@@ -565,14 +565,14 @@
         },
         {
           "path": "skills/graph/scripts/graph.py",
-          "line": 309,
+          "line": 312,
           "label": "cmd_from_trace"
         },
         {
           "path": "skills/graph/scripts/graph.py",
-          "line": 360,
+          "line": 363,
           "label": "main",
-          "end_line": 362
+          "end_line": 365
         },
         {
           "path": "skills/graph/scripts/graph_validate.py",

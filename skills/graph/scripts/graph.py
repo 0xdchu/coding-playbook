@@ -288,12 +288,15 @@ def cmd_repin(args):
                 raw["end_line"] = s.end_line + where - s.line
             raw["line"] = where
             counts["moved"] += 1
-        elif state == "changed" and args.accept_changed:
+        elif state in ("changed", "unsure") and args.accept_changed:
             raw["pin"] = now
             counts["accepted"] += 1
-        elif state in ("changed", "ambiguous"):
-            left.append(f"{s.at}: {s.path}:{s.line} " + ("changed since pinned (check it, then --accept-changed)"
-                        if state == "changed" else f"found at lines {', '.join(map(str, where))}: cite one by hand"))
+        elif state in ("changed", "ambiguous", "unsure"):
+            at = ", ".join(map(str, where)) if isinstance(where, list) else ""
+            left.append(f"{s.at}: {s.path}:{s.line} " + {
+                "changed": "changed since pinned (check it, then --accept-changed)",
+                "ambiguous": f"found at lines {at}: cite one by hand",
+                "unsure": f"no longer here; the same short or hidden text is at line(s) {at}: fix the line by hand"}[state])
         else:
             counts["same"] += 1
     try:
@@ -910,7 +913,10 @@ def _since_names(tmp, out, env):
     repo = tmp / "names"
     (repo / "src").mkdir(parents=True)
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, env=env)
-    files = {"src/my file.py": 6, "src/tab\tname.py": 6, "src/del.py": 6, "src/far.py": 6, "src/[ab].py": 6, "src/a.py": 6}
+    tab = os.name != "nt"     # Windows refuses a tab in a file name
+    files = {"src/my file.py": 6, "src/del.py": 6, "src/far.py": 6, "src/[ab].py": 6, "src/a.py": 6}
+    if tab:
+        files["src/tab\tname.py"] = 6
     for name in files:
         (repo / name).write_text("".join(f"{Path(name).stem} {i}\n" for i in range(1, 9)))
     git("init", "-q")
@@ -921,21 +927,25 @@ def _since_names(tmp, out, env):
     spaced[0:0] = ["++ b/src/far.py", "+++ b/src/far.py"]   # added lines that read like a header
     spaced[7] = "changed"                                     # was line 6, now line 8
     (repo / "src/my file.py").write_text("\n".join(spaced) + "\n")
-    tabbed = (repo / "src/tab\tname.py").read_text().splitlines()
-    tabbed[5] = "changed"
-    (repo / "src/tab\tname.py").write_text("\n".join(tabbed) + "\n")
+    if tab:
+        tabbed = (repo / "src/tab\tname.py").read_text().splitlines()
+        tabbed[5] = "changed"
+        (repo / "src/tab\tname.py").write_text("\n".join(tabbed) + "\n")
     dl = (repo / "src/del.py").read_text().splitlines()
     del dl[6]                                                 # removes line 7: lines 6 and 7 count as touched
     (repo / "src/del.py").write_text("\n".join(dl) + "\n")
     far = (repo / "src/far.py").read_text().splitlines()
-    far[0] = "changed"                                        # far from the cited line 6
+    far[0] = "@@ -1 +6 @@"                    # far from the cited line 6, and only a hunk header if read unanchored
     (repo / "src/far.py").write_text("\n".join(far) + "\n")
     for name, i in (("src/a.py", 5), ("src/[ab].py", 0)):   # as a glob, "[ab].py" would also bring a.py's line 6
         text = (repo / name).read_text().splitlines()
         text[i] = "changed"
         (repo / name).write_text("\n".join(text) + "\n")
-    cites = [("src/my file.py", 8), ("src/tab\tname.py", 6), ("src/del.py", 6), ("src/far.py", 6), ("src/[ab].py", 6)]
-    want = [True, True, True, False, False]
+    cites = [("src/my file.py", 8), ("src/del.py", 6), ("src/far.py", 6), ("src/[ab].py", 6)]
+    want = [True, True, False, False]
+    if tab:
+        cites.append(("src/tab\tname.py", 6))
+        want.append(True)
     nodes = [{"id": f"n{i}", "label": f"N{i}", "sources": [{"path": p, "line": ln}]} for i, (p, ln) in enumerate(cites)]
     nodes[0]["shape"] = "start"
     diagram = {"kind": "workflow", "title": "names", "nodes": nodes,
