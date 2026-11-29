@@ -151,7 +151,7 @@ def _hash(parts):
 def locate(lines, src):
     """Where src's pinned lines are now: (state, line, pin of the cited lines as they are).
     state: 'unpinned', 'same', 'moved' (line = the one new start), 'ambiguous' (line = list of starts), 'unsure' (line =
-    list of starts of a range too short or hidden to follow) or 'changed'."""
+    a hint, from unsure_hint, for a range too short or hidden to follow) or 'changed'."""
     norm = _normal(lines)
     last = src.end_line or src.line
     now = _hash(norm[src.line - 1:last])
@@ -171,9 +171,19 @@ def locate(lines, src):
         return "moved", starts[0], now
     if starts:
         return "ambiguous", starts, now
-    if found:
-        return "unsure", found, now   # same hash elsewhere, but too short or hidden to say it moved there
+    if found:   # same hash elsewhere, but too short or hidden to say it moved there
+        return "unsure", unsure_hint(found, src.line, all(x == HIDDEN for x in norm[found[0] - 1:found[0] - 1 + span])), now
     return "changed", src.line, now
+
+
+def unsure_hint(found, line, hidden):
+    """What a reader is told about a short or hidden pinned range that is no longer at its line: never every line of
+    the file that happens to share its hash (a hidden line shares it with every other hidden line)."""
+    if hidden:
+        return "they were hidden as a possible secret, so where they went cannot be told"
+    near = sorted(found, key=lambda s: (abs(s - line), s))[:3]
+    more = f" ({len(found)} places in all)" if len(found) > len(near) else ""
+    return f"the same short text is at line(s) {', '.join(map(str, sorted(near)))}{more}, too short to follow"
 
 
 def verify(root, src):
@@ -219,9 +229,8 @@ def verify(root, src):
         elif state == "unsure":
             src.changed = True
             out.append({"severity": "warning", "rule": "source-changed", "path": src.at,
-                        "message": f"'{src.path}' {cited} no longer holds the pinned lines; the same text is at line(s) "
-                                   f"{', '.join(map(str, where))}, but it is too short or hidden to follow: find where "
-                                   "the cited code is now and fix the line by hand, then graph.py repin"})
+                        "message": f"'{src.path}' {cited} no longer holds the pinned lines; {where}: find where the "
+                                   "cited code is now and fix the line by hand, then graph.py repin"})
         elif state == "changed":
             src.changed = True
             out.append({"severity": "warning", "rule": "source-changed", "path": src.at,
@@ -344,12 +353,26 @@ def self_test(tmp):
         problems.append("an edited line is not changed")
     # a deleted secret line with another hidden line left, and an edited short line with a twin: changed, never moved
     gone = ["a", "b", "c", "d", "db_password = read()"]
-    if locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))[:2] != ("unsure", [5]):
+    if locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))[0] != "unsure" \
+            or "5" in locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))[1]:
         problems.append(f"a pinned secret line 'moves' to another hidden line: {locate(gone, SimpleNamespace(line=3, end_line=None, pin=p3))}")
     short = ["def f():", "    return None", "def g():", "    return None"]
     edited = short[:1] + ["    return 1"] + short[2:]
-    if locate(edited, SimpleNamespace(line=2, end_line=None, pin=_hash(["return None"])))[:2] != ("unsure", [4]):
+    if locate(edited, SimpleNamespace(line=2, end_line=None, pin=_hash(["return None"])))[:2] != \
+            ("unsure", "the same short text is at line(s) 4, too short to follow"):
         problems.append("an edited short line 'moves' to its twin")
+    many = ["    return None"] * 9 + ["def f():"]
+    hint = locate(many, SimpleNamespace(line=10, end_line=None, pin=_hash(["return None"])))[1]
+    if hint != "the same short text is at line(s) 7, 8, 9 (9 places in all), too short to follow":
+        problems.append(f"an unsure hint does not name the nearest few lines: {hint!r}")
+    # through verify: a hidden line pushed down warns, marks the source changed, and lists no line
+    (root / "shifted.py").write_text("x = 1\ny = 2\nAPI_KEY = 'abcd1234efgh5678'\nTOKEN = 'abcd1234efgh5679'\n")
+    src = SimpleNamespace(path="shifted.py", line=1, end_line=None, at="t", snippet=None, pin=_hash([HIDDEN]),
+                          changed=False)
+    found = verify(root, src)
+    msgs = [d["message"] for d in found if d["rule"] == "source-changed"]
+    if not src.changed or len(msgs) != 1 or "cannot be told" not in msgs[0] or re.search(r"line\(s\) \d", msgs[0]):
+        problems.append(f"a hidden pinned line that moved is not warned about plainly: {src.changed} {msgs}")
     long_range = [f"line number {i} of a long range" for i in range(MOVE_SPAN + 1)]
     lr = SimpleNamespace(line=1, end_line=MOVE_SPAN + 1, pin=_hash([x.strip() for x in long_range]))
     if locate(["new"] + long_range, SimpleNamespace(line=1, end_line=MOVE_SPAN + 1, pin=lr.pin))[0] != "changed":

@@ -296,7 +296,7 @@ def cmd_repin(args):
             left.append(f"{s.at}: {s.path}:{s.line} " + {
                 "changed": "changed since pinned (check it, then --accept-changed)",
                 "ambiguous": f"found at lines {at}: cite one by hand",
-                "unsure": f"no longer here; the same short or hidden text is at line(s) {at}: fix the line by hand"}[state])
+                "unsure": f"no longer here; {where}: fix the line by hand"}[state])
         else:
             counts["same"] += 1
     try:
