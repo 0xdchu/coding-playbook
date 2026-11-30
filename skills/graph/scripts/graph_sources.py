@@ -107,24 +107,33 @@ def resolve(root, rel):
     why = secret_reason(norm)
     if why:
         return None, ("source-secret", f"'{rel}' is refused: {why}")
-    real_root = os.path.realpath(root)
-    real = os.path.realpath(os.path.join(real_root, *[p for p in norm.split("/") if p not in ("", ".")]))
-    if os.path.commonpath([real_root, real]) != real_root:
+    try:
+        real_root = os.path.realpath(root)
+        real = os.path.realpath(os.path.join(real_root, *[p for p in norm.split("/") if p not in ("", ".")]))
+        inside = os.path.commonpath([real_root, real]) == real_root
+        is_file = inside and os.path.isfile(real)
+    except (OSError, ValueError) as e:     # e.g. Windows refuses to follow an untrusted link (WinError 448)
+        return None, ("source-outside-root", f"'{rel}' cannot be resolved ({getattr(e, 'strerror', None) or e}); "
+                                             "a link the system does not trust is not followed")
+    if not inside:
         return None, ("source-outside-root", f"'{rel}' resolves outside the repo root (a symlink leaves it)")
     why = secret_reason(os.path.relpath(real, real_root).replace(os.sep, "/"))
     if why:
         return None, ("source-secret", f"'{rel}' points at a refused file: {why}")
-    if not os.path.isfile(real):
+    if not is_file:
         return None, ("source-missing", f"'{rel}' is not a file in the repo root")
     return real, None
 
 
 def read_lines(real):
     """The file's lines, or (None, message) when it is too large or not text."""
-    if os.path.getsize(real) > MAX_BYTES:
-        return None, f"larger than {MAX_BYTES} bytes"
-    with open(real, "rb") as f:
-        data = f.read(MAX_BYTES + 1)
+    try:
+        if os.path.getsize(real) > MAX_BYTES:
+            return None, f"larger than {MAX_BYTES} bytes"
+        with open(real, "rb") as f:
+            data = f.read(MAX_BYTES + 1)
+    except OSError as e:                   # permission denied, a file that vanished, a link the system refuses
+        return None, f"unreadable ({e.strerror or type(e).__name__})"
     if b"\x00" in data:
         return None, "a binary file"
     return data.decode("utf-8", errors="replace").splitlines(), None
@@ -377,4 +386,24 @@ def self_test(tmp):
     lr = SimpleNamespace(line=1, end_line=MOVE_SPAN + 1, pin=_hash([x.strip() for x in long_range]))
     if locate(["new"] + long_range, SimpleNamespace(line=1, end_line=MOVE_SPAN + 1, pin=lr.pin))[0] != "changed":
         problems.append("a range longer than MOVE_SPAN is searched for")
+    # a system that refuses to follow a link or open a file (Windows WinError 448, permission denied) is a plain
+    # diagnostic, never a crash: simulated here, since a test cannot rely on the privilege to make a link
+    import errno
+    real_realpath, real_getsize = os.path.realpath, os.path.getsize
+    def refuse(*_a, **_k):
+        raise OSError(errno.EACCES, "refused by the test")
+    try:
+        os.path.realpath = refuse
+        got = resolve(root, "app.py")
+        if got[0] is not None or got[1][0] != "source-outside-root":
+            problems.append(f"a path the system refuses to resolve is not source-outside-root: {got}")
+    finally:
+        os.path.realpath = real_realpath
+    try:
+        os.path.getsize = refuse
+        lines, why = read_lines(str(root / "app.py"))
+        if lines is not None or "unreadable" not in (why or ""):
+            problems.append(f"a file the system refuses to open is not reported as unreadable: {lines!r} {why!r}")
+    finally:
+        os.path.getsize = real_getsize
     return problems
