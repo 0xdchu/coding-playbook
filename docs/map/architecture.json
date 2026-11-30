@@ -168,9 +168,9 @@
       "sources": [
         {
           "path": "hooks/owner-token-guard/owner-token-guard.py",
-          "line": 231,
+          "line": 247,
           "label": "main",
-          "end_line": 233
+          "end_line": 249
         }
       ],
       "row": 1,

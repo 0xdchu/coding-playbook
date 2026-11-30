@@ -8,8 +8,9 @@ reachable by any process of this user. This hook closes the paths an agent would
   deny  a command that asks gh for a token or switches account (`gh auth token`, `auth status --show-token`,
         `auth switch`, `auth logout`, and the same words written as a list, e.g. `["gh", "auth", "token"]`),
         reads gh's hosts file, or reads the keyring (`secret-tool lookup`, the keyring folder, python `keyring`;
-        on macOS the Keychain: the `security` commands that read an item or dump or export the keychain, and its
-        folder, CPB-17); a Read, Grep or Glob of gh's hosts file, the keyring folder or the Keychain folder
+        on macOS the Keychain: the `security` commands that read an item, dump, export or run interactively, and
+        any `Library/Keychains` path but the system keychains, CPB-17); a Read, Grep or Glob of gh's hosts file, the
+        keyring folder or the Keychain folder
   allow one switch (owner decision 2026-11-26): back to the personal account, `gh auth switch --user 0xdonniechu`
         (the name gh still keeps in the keyring since the account was renamed to `0xdchu`; gh matches on that
         name, and the guard accepts both). The gh wrapper picks `ambysto` by folder, so no agent needs to switch
@@ -42,10 +43,15 @@ import sys
 SEG = r"(?:[^;&|\n\\]|\\\n|\\.)*"  # a backslash-continued line stays one segment
 GH = r"(?:^|[\s;&|(`'\"/])gh(?:\.real)?\b"
 # The macOS `security` tool in command position (an absolute path is allowed in front of it), and the user's own
-# Keychain folder (~, $HOME, /Users/<name>, or a bare Library/Keychains; the system keychains hold no gh token).
+# Keychain folder (any way of writing it; the system keychains hold no gh token: /System/Library/Keychains and
+# /Library/Keychains/System.keychain are let through).
 SECURITY = r"(?:^|[\s;&|(`'\"])(?:/[^\s;&|(`'\"]*/)?security\b"
+# `security` as the command itself (start of a command, after sudo, env, exec, command or xargs): for `-i`, where a
+# bare word `security` in `grep security -i` is not the tool.
+SECURITY_CMD = (r"(?:^|[;&|(`'\"\n]|\b(?:sudo|exec|command|env|xargs)[ \t]+)[ \t]*(?:/[^\s;&|(`'\"]*/)?security\b")
 SEC_SEG = r"(?:[^;&|\n\\]|\\\n|\\.){0,200}"  # like SEG, but bounded: a long run of `security` words stays fast
-KEYCHAIN_DIR = r"(?:(?:~|\$\{?HOME\}?|/Users/[^/\s]+)/|(?<![\w/.-]))Library/Keychains(?:/|(?![\w-]))"
+KEYCHAIN_DIR = (r"(?<![\w-])(?<!/System/)Library/Keychains(?!/System(?:RootCertificates)?\.keychain)"
+                r"(?:/|(?![\w-]))")
 TOKEN_COMMANDS = [
     (re.compile(GH + SEG + r"\bauth\b" + SEG + r"\btoken\b", re.I), "asks gh for a token"),
     (re.compile(GH + SEG + r"\bauth\b" + SEG + r"(?:--show-token|\s-t\b|\s-[a-z]*t[a-z]*\b)", re.I),
@@ -66,8 +72,9 @@ TOKEN_COMMANDS = [
     # macOS keeps the gh token in the Keychain: `security find-generic-password -s gh:github.com -w` prints it
     (re.compile(SECURITY + SEC_SEG + r"\b(?:find-generic-password|find-internet-password|dump-keychain)\b", re.I),
      "reads the macOS Keychain"),    # also the list form ["security", "find-generic-password"]: a quote may sit between
-    (re.compile(SECURITY + SEC_SEG + r"\bexport[ \t]+-", re.I), "exports the macOS Keychain"),
-    (re.compile(SECURITY + r"(?:[ \t]+-[a-z]+){0,20}[ \t]+-[a-z]*i[a-z]*(?![\w-])", re.I),
+    (re.compile(SECURITY + SEC_SEG + r"\bexport(?:[ \t]+-|[ \t]*(?:[<>]|\\\n|\n|$))", re.I),
+     "exports the macOS Keychain"),
+    (re.compile(SECURITY_CMD + r"(?:[ \t]+-[a-z]+){0,20}[ \t]+-(?=[a-z]*i)[a-z]+(?![\w-])", re.I),
      "runs the macOS security tool interactively, which reads its commands from stdin"),
     (re.compile(KEYCHAIN_DIR, re.I), "reads the Keychain folder"),
     (re.compile(r"\b(?:import\s+keyring|from\s+keyring\s+import|import\s+secretstorage)\b|\bkeyring\.get_password\b"
@@ -139,6 +146,10 @@ def self_test():
         "\"/usr/bin/security\" find-generic-password -w", "/USR/BIN/SECURITY FIND-GENERIC-PASSWORD -w",
         "security export -k login.keychain-db -t items", "ls ~/library/keychains", "cd ~ && ls Library/Keychains",
         "cat $HOME/Library/Keychains/login.keychain-db", "ls /Users/x/Library/Keychains",
+        "security -q -i", "echo x | security -i", "sudo security -i", "bash -c 'security -i'", "security -qi; ls",
+        "security export > out.pem", "security export \\\n -k x",
+        "cat \"$HOME\"/Library/Keychains/login.keychain-db", "ls \"${HOME}\"/Library/Keychains",
+        "cd ~ && ls ./Library/Keychains", "ls ~//Library/Keychains", "find ~ -path '*/Library/Keychains/*'",
         "python3 -c 'import keyring; print(keyring.get_password(\"gh:github.com\", \"ambysto\"))'",
         "gh auth --user ambysto token", "gh auth --hostname github.com status -t", "gh auth -t status",
         "printf 'protocol=https\\nhost=github.com\\n' | git credential fill", "git -C x credential get",
@@ -192,6 +203,10 @@ def self_test():
              "security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain",
              "security verify-cert -k /Library/Keychains/System.keychain", "cat docs/Library/KeychainsNotes.md",
              "security cms -D -i profile.mobileprovision", "security import cert.p12 -k build.keychain",
+             "grep -rn security -i docs/", "rg security -il", "git grep security -i", "git grep -n security -I",
+             "kubectl exec -n security -it pod -- sh", "tree security -I node_modules", "ls security -li",
+             "ssh security -i ~/.ssh/k", "find . -name security -iname '*.md'",
+             "ls /System/Library/Keychains/", "ls docs/OldLibrary/Keychains",
              # the one switch agents may run: back to the personal account, as the whole command
              "gh auth switch -u 0xdonniechu", "gh auth switch --user 0xdonniechu", "gh auth switch --user=0xdonniechu",
              "gh auth switch -u 0xdchu", "gh auth switch --user 0xdchu", "gh auth switch --user=0xdchu",
@@ -214,6 +229,7 @@ def self_test():
                          ("Read", {"file_path": "/Users/x/Library/Keychains/login.keychain-db"}),
                          ("Glob", {"pattern": "/Users/x/Library/Keychains/*"}),
                          ("Grep", {"pattern": "gh", "path": "/Users/x/Library/Keychains"}),
+                         ("Glob", {"pattern": "**/Library/Keychains/*", "path": "/Users/x"}),
                          ("Read", {"file_path": "/Users/x/library/keychains/login.keychain-db"}),
                          ("Grep", {"pattern": "oauth", "path": "/home/x/.config/gh"})):
         if (decide({"tool_name": tool, "tool_input": params}) or ("allow",))[0] != "deny":
