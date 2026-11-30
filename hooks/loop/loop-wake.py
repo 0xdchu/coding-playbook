@@ -436,6 +436,9 @@ def install():
         print(f"refused: install from the installed copy ({home_copy / me.name}, written by install.py), not from "
               f"{me}: a timer must not run a checkout whose branch changes")
         return 1
+    if not shutil.which("systemctl"):   # macOS and others: the wake timer is a systemd user timer
+        print("refused: systemctl is not found; the wake timer needs systemd (Linux), nothing was written")
+        return 1
     service, timer = units()
     service.parent.mkdir(parents=True, exist_ok=True)
     esc = lambda v: v.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
@@ -456,10 +459,13 @@ def install():
 
 
 def uninstall():
-    subprocess.run(["systemctl", "--user", "disable", "--now", f"{UNIT}.timer"], capture_output=True)
+    have = shutil.which("systemctl") is not None
+    if have:
+        subprocess.run(["systemctl", "--user", "disable", "--now", f"{UNIT}.timer"], capture_output=True)
     for path in units():
         path.unlink(missing_ok=True)
-    subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
+    if have:
+        subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
     print("removed the 1prompt-wake timer")
     return 0
 
@@ -641,12 +647,15 @@ sys.exit(subprocess.run(args[args.index("--") + 1:], cwd=cwd).returncode)
         out = tick_()
         if not calls.exists():
             failures.append(f"a dead process's busy record blocked the wake: {out!r}")
-        setup()
-        (home / ".claude" / "sessions" / "1.json").write_text(json.dumps(
-            {"pid": os.getpid(), "procStart": "1", "sessionId": old, "status": "busy"}))
-        out = tick_()
-        if not calls.exists():
-            failures.append(f"a reused pid's busy record (another start time) blocked the wake: {out!r}")
+        if Path("/proc/self/stat").exists():
+            setup()
+            (home / ".claude" / "sessions" / "1.json").write_text(json.dumps(
+                {"pid": os.getpid(), "procStart": "1", "sessionId": old, "status": "busy"}))
+            out = tick_()
+            if not calls.exists():
+                failures.append(f"a reused pid's busy record (another start time) blocked the wake: {out!r}")
+        else:   # procStart is read from /proc (Linux); without it alive() cannot tell and keeps the wake from firing
+            print("note: not run: a reused pid's start time cannot be read without /proc")
         setup()
         with open(home / ".claude" / "1prompt-runs" / ".wake.lock", "a") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -801,6 +810,17 @@ sys.exit(subprocess.run(args[args.index("--") + 1:], cwd=cwd).returncode)
                        text=True, timeout=60)
         if service.exists():
             failures.append("uninstall left the service")
+        # no systemctl on PATH (macOS): install refuses before writing anything, uninstall does not crash
+        bare = {**env, "PATH": str(tmp / "empty-path")}
+        (tmp / "empty-path").mkdir()
+        out = subprocess.run([sys.executable, str(installed / "loop-wake.py"), "install"], env=bare, capture_output=True,
+                             text=True, timeout=60)
+        if out.returncode != 1 or "systemd" not in out.stdout or service.exists() or "Traceback" in out.stderr:
+            failures.append(f"install without systemctl was not refused cleanly: {out.returncode} {out.stdout}{out.stderr}")
+        out = subprocess.run([sys.executable, str(installed / "loop-wake.py"), "uninstall"], env=bare, capture_output=True,
+                             text=True, timeout=60)
+        if out.returncode != 0 or "Traceback" in out.stderr:
+            failures.append(f"uninstall without systemctl crashed: {out.returncode} {out.stderr}")
     print("FAIL\n" + "\n".join(failures) if failures else "PASS: loop-wake self-test")
     return 1 if failures else 0
 

@@ -309,9 +309,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 808,
+          "line": 828,
           "label": "main",
-          "end_line": 810
+          "end_line": 830
         },
         {
           "path": "hooks/loop/loop-wake.py",

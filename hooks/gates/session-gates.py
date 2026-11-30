@@ -1177,9 +1177,10 @@ def self_test():
                           ("a `b \\`c\\` \\\\ \\$d`", ["b `c` \\ $d"]), ("a $((1 + $(b)))", ["b"]), ("a $(b", [])):
             if split_substitutions(raw)[1] != want:
                 problems.append(f"split_substitutions({raw!r}) bodies = {split_substitutions(raw)[1]!r}, expected {want!r}")
-        if body_substitutions("a $(b) `c` \\$(d) $((1+$(e))) 'f $(g)' $((h); i)") != ["$(b)", "`c`", "$(e)", "$(g)", "$((h); i)"]:
-            subs = body_substitutions('a $(b) `c` \\$(d) $((1+$(e))) f $(g)')   # not inside the f-string: Python < 3.12
-            problems.append(f"body_substitutions: {subs!r}")
+        raw = "a $(b) `c` \\$(d) $((1+$(e))) 'f $(g)' $((h); i)"
+        subs = body_substitutions(raw)   # computed outside the f-string: a backslash there is a SyntaxError before Python 3.12
+        if subs != ["$(b)", "`c`", "$(e)", "$(g)", "$((h); i)"]:
+            problems.append(f"body_substitutions({raw!r}) = {subs!r}")
         for reading, want in ((("new", "all"), "a $SUBST d"), (("main", "all"), "a $((b); c) d")):
             try:
                 READING = reading
