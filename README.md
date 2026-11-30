@@ -83,7 +83,7 @@ python3 maint/install.py --check               # exit 0 = the installed copy mat
 
 A skill folder in `~/.claude/skills` that is a symlink into another repo is skipped, never written through.
 
-Platforms: the installer, the hooks and `maint/check.py` are written and tested on Linux (Python 3.12 or newer; `hooks/gates/session-gates.py` has an f-string that older Python rejects). On macOS with Xcode's `python3`, `maint/check.py` fails (checked 2026-11-30): that syntax error, self-tests that compare `/var` with `/private/var`, and an `install.py` self-test that sees a `Library` folder written. On Windows it fails in the hooks (`fcntl`, `~/.claude` and `$HOME` paths, symlinks). Neither is supported. The skills are plain Python and ran everywhere tried: `python3 skills/graph/scripts/graph.py --self-test` passes on Linux, macOS and Windows 11 (checked 2026-11-30).
+Platforms: Linux and macOS. `python3 maint/check.py` passes on Linux (Python 3.9 and 3.14) and on macOS with Xcode's `python3` (owner's Mac, 2026-11-30). The wake timer (`hooks/loop/loop-wake.py`) is a systemd user timer, so on macOS it does not run: `install` refuses and nothing wakes a dead run. `owner-token-guard` knows the Linux keyring, not the macOS Keychain. Windows is not supported for the hooks and `maint/check.py` (they fail on `fcntl`, `~/.claude` and `$HOME` paths, symlinks). The skills are plain Python and ran everywhere tried: `python3 skills/graph/scripts/graph.py --self-test` passes on Linux, macOS and Windows 11 (2026-11-30).
 
 ## Use
 
