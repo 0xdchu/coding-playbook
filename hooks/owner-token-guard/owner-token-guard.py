@@ -7,8 +7,9 @@ reachable by any process of this user. This hook closes the paths an agent would
 
   deny  a command that asks gh for a token or switches account (`gh auth token`, `auth status --show-token`,
         `auth switch`, `auth logout`, and the same words written as a list, e.g. `["gh", "auth", "token"]`),
-        reads gh's hosts file, or reads the keyring (`secret-tool lookup`, the keyring folder, python `keyring`);
-        a Read, Grep or Glob of gh's hosts file or the keyring folder
+        reads gh's hosts file, or reads the keyring (`secret-tool lookup`, the keyring folder, python `keyring`;
+        on macOS the Keychain: the `security` commands that read an item or dump or export the keychain, and its
+        folder, CPB-17); a Read, Grep or Glob of gh's hosts file, the keyring folder or the Keychain folder
   allow one switch (owner decision 2026-11-26): back to the personal account, `gh auth switch --user 0xdonniechu`
         (the name gh still keeps in the keyring since the account was renamed to `0xdchu`; gh matches on that
         name, and the guard accepts both). The gh wrapper picks `ambysto` by folder, so no agent needs to switch
@@ -55,6 +56,10 @@ TOKEN_COMMANDS = [
     (re.compile(r"\.config/gh/(?:[\w.*-]*\.ya?ml|\*)", re.I), "reads gh's config files"),
     (re.compile(r"\bsecret-tool\s+(?:lookup|search)\b", re.I), "reads the system keyring"),
     (re.compile(r"\.local/share/keyrings\b", re.I), "reads the keyring folder"),
+    # macOS keeps the gh token in the Keychain: `security find-generic-password -s gh:github.com -w` prints it
+    (re.compile(r"(?:^|[\s;&|(`'\"])(?:/[^\s;&|]*/)?security(?:\s+-\S+)*\s+(?:find-generic-password|find-internet-password"
+                r"|dump-keychain|export)\b", re.I), "reads the macOS Keychain"),
+    (re.compile(r"\bLibrary/Keychains\b", re.I), "reads the Keychain folder"),
     (re.compile(r"\b(?:import\s+keyring|from\s+keyring\s+import|import\s+secretstorage)\b|\bkeyring\.get_password\b"
                 r"|(?:^|[\s;&|])keyring\s+get\b", re.I), "reads the keyring"),
 ]
@@ -71,7 +76,7 @@ SWITCH_PERSONAL = re.compile(
     r"[ \t]+(?:-u|--user)(?:[ \t]+|=)" + PERSONAL + r"[ \t]*\n?")
 OWNER = re.compile(r"\bAMBYSTO_OWNER\b")
 PATH_FIELDS = ("file_path", "path", "pattern")
-SECRET_PATHS = re.compile(r"\.config/gh(?:/|$)|\.local/share/keyrings", re.I)
+SECRET_PATHS = re.compile(r"\.config/gh(?:/|$)|\.local/share/keyrings|Library/Keychains", re.I)
 
 
 def decide(event):
@@ -114,6 +119,10 @@ def self_test():
         "gh auth status --show-token", "gh auth status -t", "gh auth switch --user ambysto", "gh auth logout",
         "cat ~/.config/gh/hosts.yml", "grep oauth /home/x/.config/gh/hosts.yaml",
         "secret-tool lookup service gh:github.com", "ls ~/.local/share/keyrings/",
+        "security find-generic-password -s gh:github.com -w", "/usr/bin/security find-internet-password -s github.com -g",
+        "GH_TOKEN=$(security find-generic-password -s gh:github.com -w) gh pr merge 3", "security -q dump-keychain -d",
+        "sudo security export -k login.keychain-db", "bash -c 'security find-generic-password -a x -w'",
+        "ls ~/Library/Keychains/", "cp ~/Library/Keychains/login.keychain-db /tmp/k",
         "python3 -c 'import keyring; print(keyring.get_password(\"gh:github.com\", \"ambysto\"))'",
         "gh auth --user ambysto token", "gh auth --hostname github.com status -t", "gh auth -t status",
         "printf 'protocol=https\\nhost=github.com\\n' | git credential fill", "git -C x credential get",
@@ -159,6 +168,9 @@ def self_test():
              "git commit -m 'Fix auth token refresh'", "git log --grep 'auth token'", "grep -rn 'auth-token' src/",
              "echo 'see docs/auth/token.md'", "cat docs/auth.token.md", "gh pr view 3 --json title",
              "git credential-cache exit", "gh auth status && git status -t",
+             "security find-identity -v -p codesigning", "security list-keychains", "echo security checks passed",
+             "grep -rn 'dump-keychain' docs/", "git log --grep=security", "ls ~/Library/Caches",
+             "python3 tools/security-export.py", "cat docs/security export.md",
              # the one switch agents may run: back to the personal account, as the whole command
              "gh auth switch -u 0xdonniechu", "gh auth switch --user 0xdonniechu", "gh auth switch --user=0xdonniechu",
              "gh auth switch -u 0xdchu", "gh auth switch --user 0xdchu", "gh auth switch --user=0xdchu",
@@ -178,6 +190,8 @@ def self_test():
     for tool, params in (("Read", {"file_path": "/home/x/.config/gh/hosts.yml"}),
                          ("Grep", {"pattern": "oauth", "path": "/home/x/.config/gh/hosts.yml"}),
                          ("Glob", {"pattern": "/home/x/.local/share/keyrings/*"}),
+                         ("Read", {"file_path": "/Users/x/Library/Keychains/login.keychain-db"}),
+                         ("Glob", {"pattern": "/Users/x/Library/Keychains/*"}),
                          ("Grep", {"pattern": "oauth", "path": "/home/x/.config/gh"})):
         if (decide({"tool_name": tool, "tool_input": params}) or ("allow",))[0] != "deny":
             bad.append("not denied: %s %s" % (tool, params))

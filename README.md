@@ -83,7 +83,7 @@ python3 maint/install.py --check               # exit 0 = the installed copy mat
 
 A skill folder in `~/.claude/skills` that is a symlink into another repo is skipped, never written through.
 
-Platforms: Linux and macOS. `python3 maint/check.py` passes on Linux (Python 3.9 and 3.14) and on macOS with Xcode's `python3` (owner's Mac, 2026-11-30). The wake timer (`hooks/loop/loop-wake.py`) is a systemd user timer, so on macOS it does not run: `install` refuses and nothing wakes a dead run. `owner-token-guard` knows the Linux keyring, not the macOS Keychain. Windows is not supported for the hooks and `maint/check.py` (they fail on `fcntl`, `~/.claude` and `$HOME` paths, symlinks). The skills are plain Python and ran everywhere tried: `python3 skills/graph/scripts/graph.py --self-test` passes on Linux, macOS and Windows 11 (2026-11-30).
+Platforms: Linux and macOS. `python3 maint/check.py` passes on Linux (Python 3.9 and 3.14) and on macOS with Xcode's `python3` (owner's Mac, 2026-11-30). The wake timer (`hooks/loop/loop-wake.py`) is a systemd user timer, so on macOS it does not run: `install` refuses and nothing wakes a dead run. `owner-token-guard` covers the Linux keyring and the macOS Keychain (its `security` commands and folder; tested by its self-test, not on a Mac). Windows is not supported for the hooks and `maint/check.py` (they fail on `fcntl`, `~/.claude` and `$HOME` paths, symlinks). The skills are plain Python and ran everywhere tried: `python3 skills/graph/scripts/graph.py --self-test` passes on Linux, macOS and Windows 11 (2026-11-30).
 
 ## Use
 
