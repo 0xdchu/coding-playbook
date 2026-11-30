@@ -26,7 +26,9 @@ reachable by any process of this user. This hook closes the paths an agent would
 It reads the hook JSON on stdin and prints a decision; anything else is let through. It catches mistakes and
 casual use, not every way a determined process could reach the keyring: a script file that does it, words split
 or encoded (`au''th`, `$a token`, base64 with `eval`), or `cd` into gh's folder before reading a file are not
-seen, nor `git credential-store get` (it reads `~/.git-credentials`, not the keyring); nor is AMBYSTO_OWNER set without the literal word (`export $(cat f)`). Matching is anchored to `gh`, git's
+seen, nor `git credential-store get` (it reads `~/.git-credentials`, not the keyring), nor `git credential-osxkeychain get`
+(it reads git's own Keychain item, not gh's); the same holds for the macOS `security` rules: a `security` named through a variable
+or alias, `-i` after a flag that takes a value (`-p x -i`), and a subcommand more than 200 characters after the tool are not seen; nor is AMBYSTO_OWNER set without the literal word (`export $(cat f)`). Matching is anchored to `gh`, git's
 credential commands and the keyring, so prose such as a commit message about "auth tokens" is not refused. The scripts that legitimately need the owner's token (the gh wrapper, the git credential helper) run
 outside the agent's tools and are not seen here.
 
@@ -39,6 +41,11 @@ import sys
 # One shell command segment (up to ; & | or a new line), so words of two different commands never combine.
 SEG = r"(?:[^;&|\n\\]|\\\n|\\.)*"  # a backslash-continued line stays one segment
 GH = r"(?:^|[\s;&|(`'\"/])gh(?:\.real)?\b"
+# The macOS `security` tool in command position (an absolute path is allowed in front of it), and the user's own
+# Keychain folder (~, $HOME, /Users/<name>, or a bare Library/Keychains; the system keychains hold no gh token).
+SECURITY = r"(?:^|[\s;&|(`'\"])(?:/[^\s;&|(`'\"]*/)?security\b"
+SEC_SEG = r"(?:[^;&|\n\\]|\\\n|\\.){0,200}"  # like SEG, but bounded: a long run of `security` words stays fast
+KEYCHAIN_DIR = r"(?:(?:~|\$\{?HOME\}?|/Users/[^/\s]+)/|(?<![\w/.-]))Library/Keychains(?:/|(?![\w-]))"
 TOKEN_COMMANDS = [
     (re.compile(GH + SEG + r"\bauth\b" + SEG + r"\btoken\b", re.I), "asks gh for a token"),
     (re.compile(GH + SEG + r"\bauth\b" + SEG + r"(?:--show-token|\s-t\b|\s-[a-z]*t[a-z]*\b)", re.I),
@@ -57,9 +64,12 @@ TOKEN_COMMANDS = [
     (re.compile(r"\bsecret-tool\s+(?:lookup|search)\b", re.I), "reads the system keyring"),
     (re.compile(r"\.local/share/keyrings\b", re.I), "reads the keyring folder"),
     # macOS keeps the gh token in the Keychain: `security find-generic-password -s gh:github.com -w` prints it
-    (re.compile(r"(?:^|[\s;&|(`'\"])(?:/[^\s;&|]*/)?security(?:\s+-\S+)*\s+(?:find-generic-password|find-internet-password"
-                r"|dump-keychain|export)\b", re.I), "reads the macOS Keychain"),
-    (re.compile(r"\bLibrary/Keychains\b", re.I), "reads the Keychain folder"),
+    (re.compile(SECURITY + SEC_SEG + r"\b(?:find-generic-password|find-internet-password|dump-keychain)\b", re.I),
+     "reads the macOS Keychain"),    # also the list form ["security", "find-generic-password"]: a quote may sit between
+    (re.compile(SECURITY + SEC_SEG + r"\bexport[ \t]+-", re.I), "exports the macOS Keychain"),
+    (re.compile(SECURITY + r"(?:[ \t]+-[a-z]+){0,20}[ \t]+-[a-z]*i[a-z]*(?![\w-])", re.I),
+     "runs the macOS security tool interactively, which reads its commands from stdin"),
+    (re.compile(KEYCHAIN_DIR, re.I), "reads the Keychain folder"),
     (re.compile(r"\b(?:import\s+keyring|from\s+keyring\s+import|import\s+secretstorage)\b|\bkeyring\.get_password\b"
                 r"|(?:^|[\s;&|])keyring\s+get\b", re.I), "reads the keyring"),
 ]
@@ -76,7 +86,7 @@ SWITCH_PERSONAL = re.compile(
     r"[ \t]+(?:-u|--user)(?:[ \t]+|=)" + PERSONAL + r"[ \t]*\n?")
 OWNER = re.compile(r"\bAMBYSTO_OWNER\b")
 PATH_FIELDS = ("file_path", "path", "pattern")
-SECRET_PATHS = re.compile(r"\.config/gh(?:/|$)|\.local/share/keyrings|Library/Keychains", re.I)
+SECRET_PATHS = re.compile(r"\.config/gh(?:/|$)|\.local/share/keyrings|" + KEYCHAIN_DIR, re.I)
 
 
 def decide(event):
@@ -123,6 +133,12 @@ def self_test():
         "GH_TOKEN=$(security find-generic-password -s gh:github.com -w) gh pr merge 3", "security -q dump-keychain -d",
         "sudo security export -k login.keychain-db", "bash -c 'security find-generic-password -a x -w'",
         "ls ~/Library/Keychains/", "cp ~/Library/Keychains/login.keychain-db /tmp/k",
+        "security -p x find-generic-password -s gh:github.com -w", "echo 'find-generic-password -s x -w' | security -i",
+        "security -qi < cmds.txt", "security \\\n  find-generic-password -s gh:github.com -w",
+        "python3 -c 'import subprocess; subprocess.run([\"security\", \"find-generic-password\", \"-w\"])'",
+        "\"/usr/bin/security\" find-generic-password -w", "/USR/BIN/SECURITY FIND-GENERIC-PASSWORD -w",
+        "security export -k login.keychain-db -t items", "ls ~/library/keychains", "cd ~ && ls Library/Keychains",
+        "cat $HOME/Library/Keychains/login.keychain-db", "ls /Users/x/Library/Keychains",
         "python3 -c 'import keyring; print(keyring.get_password(\"gh:github.com\", \"ambysto\"))'",
         "gh auth --user ambysto token", "gh auth --hostname github.com status -t", "gh auth -t status",
         "printf 'protocol=https\\nhost=github.com\\n' | git credential fill", "git -C x credential get",
@@ -171,6 +187,11 @@ def self_test():
              "security find-identity -v -p codesigning", "security list-keychains", "echo security checks passed",
              "grep -rn 'dump-keychain' docs/", "git log --grep=security", "ls ~/Library/Caches",
              "python3 tools/security-export.py", "cat docs/security export.md",
+             "git commit -m 'Add security export of the audit log'", "grep -rn 'security export' docs/",
+             "npm run security\nexport NODE_ENV=test", "# check security\nexport FOO=bar",
+             "security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain",
+             "security verify-cert -k /Library/Keychains/System.keychain", "cat docs/Library/KeychainsNotes.md",
+             "security cms -D -i profile.mobileprovision", "security import cert.p12 -k build.keychain",
              # the one switch agents may run: back to the personal account, as the whole command
              "gh auth switch -u 0xdonniechu", "gh auth switch --user 0xdonniechu", "gh auth switch --user=0xdonniechu",
              "gh auth switch -u 0xdchu", "gh auth switch --user 0xdchu", "gh auth switch --user=0xdchu",
@@ -192,6 +213,8 @@ def self_test():
                          ("Glob", {"pattern": "/home/x/.local/share/keyrings/*"}),
                          ("Read", {"file_path": "/Users/x/Library/Keychains/login.keychain-db"}),
                          ("Glob", {"pattern": "/Users/x/Library/Keychains/*"}),
+                         ("Grep", {"pattern": "gh", "path": "/Users/x/Library/Keychains"}),
+                         ("Read", {"file_path": "/Users/x/library/keychains/login.keychain-db"}),
                          ("Grep", {"pattern": "oauth", "path": "/home/x/.config/gh"})):
         if (decide({"tool_name": tool, "tool_input": params}) or ("allow",))[0] != "deny":
             bad.append("not denied: %s %s" % (tool, params))
