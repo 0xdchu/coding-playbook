@@ -29,7 +29,9 @@ casual use, not every way a determined process could reach the keyring: a script
 or encoded (`au''th`, `$a token`, base64 with `eval`), or `cd` into gh's folder before reading a file are not
 seen, nor `git credential-store get` (it reads `~/.git-credentials`, not the keyring), nor `git credential-osxkeychain get`
 (it reads git's own Keychain item, not gh's); the same holds for the macOS `security` rules: a `security` named through a variable
-or alias, `-i` after a flag that takes a value (`-p x -i`), and a subcommand more than 200 characters after the tool are not seen; nor is AMBYSTO_OWNER set without the literal word (`export $(cat f)`). Matching is anchored to `gh`, git's
+or alias, `-i` after a flag that takes a value (`-p x -i`) or after a prefix other than sudo, env, exec, command and xargs
+(`FOO=1 security -i`, `time`, `nohup`), `export` without a flag (`security export > out.pem`: only certificates and keys, not the
+gh item) and a subcommand more than 200 characters after the tool are not seen; nor is AMBYSTO_OWNER set without the literal word (`export $(cat f)`). Matching is anchored to `gh`, git's
 credential commands and the keyring, so prose such as a commit message about "auth tokens" is not refused. The scripts that legitimately need the owner's token (the gh wrapper, the git credential helper) run
 outside the agent's tools and are not seen here.
 
@@ -48,7 +50,7 @@ GH = r"(?:^|[\s;&|(`'\"/])gh(?:\.real)?\b"
 SECURITY = r"(?:^|[\s;&|(`'\"])(?:/[^\s;&|(`'\"]*/)?security\b"
 # `security` as the command itself (start of a command, after sudo, env, exec, command or xargs): for `-i`, where a
 # bare word `security` in `grep security -i` is not the tool.
-SECURITY_CMD = (r"(?:^|[;&|(`'\"\n]|\b(?:sudo|exec|command|env|xargs)[ \t]+)[ \t]*(?:/[^\s;&|(`'\"]*/)?security\b")
+SECURITY_CMD = r"(?:^|[;&|(`'\"\n]|\b(?:sudo|exec|command|env|xargs)\b)[ \t]{0,20}(?:/[^\s;&|(`'\"]*/)?security\b"
 SEC_SEG = r"(?:[^;&|\n\\]|\\\n|\\.){0,200}"  # like SEG, but bounded: a long run of `security` words stays fast
 KEYCHAIN_DIR = (r"(?<![\w-])(?<!/System/)Library/Keychains(?!/System(?:RootCertificates)?\.keychain)"
                 r"(?:/|(?![\w-]))")
@@ -72,8 +74,7 @@ TOKEN_COMMANDS = [
     # macOS keeps the gh token in the Keychain: `security find-generic-password -s gh:github.com -w` prints it
     (re.compile(SECURITY + SEC_SEG + r"\b(?:find-generic-password|find-internet-password|dump-keychain)\b", re.I),
      "reads the macOS Keychain"),    # also the list form ["security", "find-generic-password"]: a quote may sit between
-    (re.compile(SECURITY + SEC_SEG + r"\bexport(?:[ \t]+-|[ \t]*(?:[<>]|\\\n|\n|$))", re.I),
-     "exports the macOS Keychain"),
+    (re.compile(SECURITY + SEC_SEG + r"\bexport[ \t]+-", re.I), "exports the macOS Keychain"),
     (re.compile(SECURITY_CMD + r"(?:[ \t]+-[a-z]+){0,20}[ \t]+-(?=[a-z]*i)[a-z]+(?![\w-])", re.I),
      "runs the macOS security tool interactively, which reads its commands from stdin"),
     (re.compile(KEYCHAIN_DIR, re.I), "reads the Keychain folder"),
@@ -147,7 +148,6 @@ def self_test():
         "security export -k login.keychain-db -t items", "ls ~/library/keychains", "cd ~ && ls Library/Keychains",
         "cat $HOME/Library/Keychains/login.keychain-db", "ls /Users/x/Library/Keychains",
         "security -q -i", "echo x | security -i", "sudo security -i", "bash -c 'security -i'", "security -qi; ls",
-        "security export > out.pem", "security export \\\n -k x",
         "cat \"$HOME\"/Library/Keychains/login.keychain-db", "ls \"${HOME}\"/Library/Keychains",
         "cd ~ && ls ./Library/Keychains", "ls ~//Library/Keychains", "find ~ -path '*/Library/Keychains/*'",
         "python3 -c 'import keyring; print(keyring.get_password(\"gh:github.com\", \"ambysto\"))'",
@@ -207,6 +207,8 @@ def self_test():
              "kubectl exec -n security -it pod -- sh", "tree security -I node_modules", "ls security -li",
              "ssh security -i ~/.ssh/k", "find . -name security -iname '*.md'",
              "ls /System/Library/Keychains/", "ls docs/OldLibrary/Keychains",
+             "npm run security:export", "git checkout security-export", "ls security/export", "mkdir -p security/export",
+             "grep -rn security src/ > export", "cat <<EOF\n- security audit: add csv export\nEOF",
              # the one switch agents may run: back to the personal account, as the whole command
              "gh auth switch -u 0xdonniechu", "gh auth switch --user 0xdonniechu", "gh auth switch --user=0xdonniechu",
              "gh auth switch -u 0xdchu", "gh auth switch --user 0xdchu", "gh auth switch --user=0xdchu",
