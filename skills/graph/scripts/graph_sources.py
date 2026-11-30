@@ -114,7 +114,7 @@ def resolve(root, rel):
         is_file = inside and os.path.isfile(real)
     except (OSError, ValueError) as e:     # e.g. Windows refuses to follow an untrusted link (WinError 448)
         return None, ("source-outside-root", f"'{rel}' cannot be resolved ({getattr(e, 'strerror', None) or e}); "
-                                             "a link the system does not trust is not followed")
+                                             "a path that cannot be resolved is not read")
     if not inside:
         return None, ("source-outside-root", f"'{rel}' resolves outside the repo root (a symlink leaves it)")
     why = secret_reason(os.path.relpath(real, real_root).replace(os.sep, "/"))
@@ -126,7 +126,7 @@ def resolve(root, rel):
 
 
 def read_lines(real):
-    """The file's lines, or (None, message) when it is too large or not text."""
+    """The file's lines, or (None, message) when it is too large, not text or cannot be read."""
     try:
         if os.path.getsize(real) > MAX_BYTES:
             return None, f"larger than {MAX_BYTES} bytes"
@@ -389,21 +389,37 @@ def self_test(tmp):
     # a system that refuses to follow a link or open a file (Windows WinError 448, permission denied) is a plain
     # diagnostic, never a crash: simulated here, since a test cannot rely on the privilege to make a link
     import errno
-    real_realpath, real_getsize = os.path.realpath, os.path.getsize
+    (root / "plain.txt").write_text("one\ntwo\n")
+    real_realpath, real_getsize, real_commonpath = os.path.realpath, os.path.getsize, os.path.commonpath
     def refuse(*_a, **_k):
         raise OSError(errno.EACCES, "refused by the test")
+    def refuse_value(*_a, **_k):
+        raise ValueError("Paths don't have the same drive")
     try:
         os.path.realpath = refuse
-        got = resolve(root, "app.py")
+        got = resolve(root, "plain.txt")
         if got[0] is not None or got[1][0] != "source-outside-root":
             problems.append(f"a path the system refuses to resolve is not source-outside-root: {got}")
-    finally:
         os.path.realpath = real_realpath
+        os.path.commonpath = refuse_value     # a root and a target on different drives (Windows)
+        got = resolve(root, "plain.txt")
+        if got[0] is not None or got[1][0] != "source-outside-root":
+            problems.append(f"a path on another drive is not source-outside-root: {got}")
+        os.path.commonpath = real_commonpath
+        os.path.realpath = refuse             # the whole check: load reports the rule, not bad-json
+        src = SimpleNamespace(path="plain.txt", line=1, end_line=None, at="t", snippet=None)
+        if [d["rule"] for d in verify(root, src)] != ["source-outside-root"]:
+            problems.append("verify does not report an unresolvable path as source-outside-root")
+    finally:
+        os.path.realpath, os.path.commonpath = real_realpath, real_commonpath
     try:
         os.path.getsize = refuse
-        lines, why = read_lines(str(root / "app.py"))
+        lines, why = read_lines(str(root / "plain.txt"))
         if lines is not None or "unreadable" not in (why or ""):
             problems.append(f"a file the system refuses to open is not reported as unreadable: {lines!r} {why!r}")
+        if [d["rule"] for d in verify(root, SimpleNamespace(path="plain.txt", line=1, end_line=None, at="t",
+                                                            snippet=None))] != ["source-not-text"]:
+            problems.append("verify does not report an unreadable file as source-not-text")
     finally:
         os.path.getsize = real_getsize
     return problems

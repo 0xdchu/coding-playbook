@@ -276,8 +276,10 @@ def cmd_repin(args):
     counts = {"pinned": 0, "same": 0, "moved": 0, "accepted": 0}
     left = []
     for s in val.all_sources(d):
-        real, _ = graph_sources.resolve(root, s.path)
-        lines, _ = graph_sources.read_lines(real)
+        real, problem = graph_sources.resolve(root, s.path)
+        lines, why = graph_sources.read_lines(real) if real else (None, None)
+        if lines is None:       # it was readable a moment ago in validate: say so, write nothing
+            return _usage(f"{s.path} cannot be read now ({problem[1] if problem else why}); nothing written")
         state, where, now = graph_sources.locate(lines, s)
         raw = _at(data, s.at)
         if state == "unpinned":
@@ -864,6 +866,20 @@ def _feature_tests(tmp, out):
         problems.append(f"repin of an invalid diagram: exit {code}, written {target.exists()}")
     if run(["repin", str(ir_path), "-o", str(target)])[0] != 2 or target.exists():
         problems.append("repin without --repo-root is not a usage error")
+    # a cited file that becomes unreadable between the check and the loop: a plain message, nothing written
+    n_src = ir_path.read_text(encoding="utf-8").count('"path"')
+    calls, real_read = [0], graph_sources.read_lines
+    def flaky(real):
+        calls[0] += 1
+        return (None, "unreadable (refused by the test)") if calls[0] > n_src else real_read(real)
+    target.unlink(missing_ok=True)
+    try:
+        graph_sources.read_lines = flaky
+        code, _, se = run(["repin", str(ir_path), "--repo-root", str(repo), "-o", str(target)])
+    finally:
+        graph_sources.read_lines = real_read
+    if code != 2 or target.exists() or "cannot be read now" not in se or "Traceback" in se:
+        problems.append(f"repin of a file that became unreadable: exit {code}, written {target.exists()}, {se!r}")
 
     # --changed-since: only the steps whose cited lines changed are marked; untracked files count as new
     git("add", "-A")
