@@ -477,7 +477,7 @@ for args, code, stream in ((["--help"], 0, "stdout"), (["-h"], 0, "stdout"), (["
                            (["--check", "-x"], 2, "stderr")):
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "CLAUDE"))
-               and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home}
+               and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home, "PYTHONDONTWRITEBYTECODE": "1"}
         probe = subprocess.run([sys.executable, "-c", "from pathlib import Path; print(Path.home())"], env=env,
                                capture_output=True, text=True, timeout=60).stdout.strip()
         if Path(probe).resolve() != Path(home).resolve():
@@ -494,7 +494,7 @@ for args, code, stream in ((["--help"], 0, "stdout"), (["-h"], 0, "stdout"), (["
 for legacy in ("roles-assign", "claudecode-guide"):
     with tempfile.TemporaryDirectory() as home:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "CLAUDE"))
-               and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home}
+               and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home, "PYTHONDONTWRITEBYTECODE": "1"}
         claude = Path(home) / ".claude"
         claude.mkdir()
         (claude / "CLAUDE.md").write_text(f"# mine\n\n<!-- {legacy}:begin -->\nold block text\n<!-- {legacy}:end -->\n\n## local\nkeep me\n",
@@ -511,7 +511,7 @@ for legacy in ("roles-assign", "claudecode-guide"):
 # stays first and unchanged), and a second run changes nothing. Temporary HOME again.
 with tempfile.TemporaryDirectory() as home:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "CLAUDE"))
-           and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home}
+           and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home, "PYTHONDONTWRITEBYTECODE": "1"}
     claude = Path(home) / ".claude"
     claude.mkdir()
     other = {"hooks": [{"type": "command", "command": "other-tool session-start"}]}
@@ -550,7 +550,7 @@ with tempfile.TemporaryDirectory() as home:
 # skills/graph links to an outside folder; install leaves that folder as it was and says it skipped it.
 with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as outside:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "CLAUDE"))
-           and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home}
+           and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home, "PYTHONDONTWRITEBYTECODE": "1"}
     (Path(home) / ".claude" / "skills").mkdir(parents=True)
     (Path(outside) / "SKILL.md").write_text("another repo's skill\n", encoding="utf-8")
     (Path(home) / ".claude" / "skills" / "graph").symlink_to(outside)
@@ -563,7 +563,7 @@ with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as out
 # (hard-reviewer, 2026-11-10: the agents, skills and hooks used to be written first). Temporary HOME again.
 with tempfile.TemporaryDirectory() as home:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "CLAUDE"))
-           and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home}
+           and k not in ("HOMEDRIVE", "HOMEPATH")} | {"HOME": home, "USERPROFILE": home, "PYTHONDONTWRITEBYTECODE": "1"}
     claude = Path(home) / ".claude"
     claude.mkdir()
     (claude / "settings.json").write_text(json.dumps({"hooks": {"PreCompact": {}}}), encoding="utf-8")

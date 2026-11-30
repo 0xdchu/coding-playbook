@@ -415,7 +415,8 @@ def self_test():
     tools = Path(__file__).resolve().parents[2] / "tools"  # this repo: hooks/loop/ -> tools/
     loop = tools / "loop.py"
     judge = tools / "sdlc-check.py"
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp_made:
+        tmp = os.path.realpath(tmp_made)   # macOS: /var is a link to /private/var, git and Path.resolve() report the real one
         repo = Path(tmp) / "repo"
         (repo / "src").mkdir(parents=True)
         g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)

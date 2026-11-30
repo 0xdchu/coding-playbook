@@ -1178,7 +1178,8 @@ def self_test():
             if split_substitutions(raw)[1] != want:
                 problems.append(f"split_substitutions({raw!r}) bodies = {split_substitutions(raw)[1]!r}, expected {want!r}")
         if body_substitutions("a $(b) `c` \\$(d) $((1+$(e))) 'f $(g)' $((h); i)") != ["$(b)", "`c`", "$(e)", "$(g)", "$((h); i)"]:
-            problems.append(f"body_substitutions: {body_substitutions('a $(b) `c` \\$(d) $((1+$(e))) f $(g)')!r}")
+            subs = body_substitutions('a $(b) `c` \\$(d) $((1+$(e))) f $(g)')   # not inside the f-string: Python < 3.12
+            problems.append(f"body_substitutions: {subs!r}")
         for reading, want in ((("new", "all"), "a $SUBST d"), (("main", "all"), "a $((b); c) d")):
             try:
                 READING = reading

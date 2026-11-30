@@ -185,9 +185,9 @@
       "sources": [
         {
           "path": "hooks/gates/session-gates.py",
-          "line": 1563,
+          "line": 1564,
           "label": "main",
-          "end_line": 1565
+          "end_line": 1566
         }
       ],
       "row": 0,
@@ -287,9 +287,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-stop.py",
-          "line": 901,
+          "line": 902,
           "label": "main",
-          "end_line": 903
+          "end_line": 904
         },
         {
           "path": "hooks/loop/loop-stop.py",
@@ -309,9 +309,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 807,
+          "line": 808,
           "label": "main",
-          "end_line": 809
+          "end_line": 810
         },
         {
           "path": "hooks/loop/loop-wake.py",
@@ -348,9 +348,9 @@
       "sources": [
         {
           "path": "hooks/saveit/saveit-hook.py",
-          "line": 254,
+          "line": 255,
           "label": "main",
-          "end_line": 256
+          "end_line": 257
         }
       ],
       "row": 0,
@@ -365,9 +365,9 @@
       "sources": [
         {
           "path": "hooks/graph/graph-hook.py",
-          "line": 579,
+          "line": 580,
           "label": "main",
-          "end_line": 581
+          "end_line": 582
         }
       ],
       "row": 1,

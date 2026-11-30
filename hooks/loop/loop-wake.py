@@ -466,7 +466,8 @@ def uninstall():
 
 def self_test():
     failures = []
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp_made:
+        tmp = os.path.realpath(tmp_made)   # macOS: /var is a link to /private/var, git and Path.resolve() report the real one
         tmp = Path(tmp)
         home, bin_, repo = tmp / "home", tmp / "bin", tmp / "repo"
         for d in (home / ".claude" / "1prompt-runs", home / ".claude" / "sessions", bin_, repo / "tools"):

@@ -135,7 +135,8 @@ def run(argv, payload):
 def self_test():
     import tempfile
     failures = []
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp_made:
+        tmp = os.path.realpath(tmp_made)   # macOS: /var is a link to /private/var, git and Path.resolve() report the real one
         tmp = Path(tmp)
         log = tmp / "calls.log"
         fake_dir = tmp / "bin"
