@@ -321,7 +321,8 @@ subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNU
 
 def self_test():
     failures = []
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp_made:
+        tmp = os.path.realpath(tmp_made)   # macOS: /var is a link to /private/var, git and Path.resolve() report the real one
         tmp = Path(tmp)
         bindir = tmp / "bin"  # the fake ambysto-graph and systemd-run, first on PATH
         bindir.mkdir()

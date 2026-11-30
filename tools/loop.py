@@ -291,7 +291,8 @@ def main(argv):
 
 def self_test():
     failures = []
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp_made:
+        tmp = os.path.realpath(tmp_made)   # macOS: /var is a link to /private/var, git and Path.resolve() report the real one
         repo = Path(tmp) / "repo"
         repo.mkdir()
         subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)

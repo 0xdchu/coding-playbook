@@ -14,9 +14,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-stop.py",
-          "line": 901,
+          "line": 902,
           "label": "main",
-          "end_line": 903
+          "end_line": 904
         }
       ]
     },
@@ -49,9 +49,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 807,
+          "line": 828,
           "label": "main",
-          "end_line": 809
+          "end_line": 830
         }
       ]
     }
@@ -64,7 +64,7 @@
       "sources": [
         {
           "path": "hooks/loop/loop-stop.py",
-          "line": 901,
+          "line": 902,
           "label": "main"
         }
       ]
