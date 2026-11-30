@@ -50,7 +50,8 @@ GH = r"(?:^|[\s;&|(`'\"/])gh(?:\.real)?\b"
 SECURITY = r"(?:^|[\s;&|(`'\"])(?:/[^\s;&|(`'\"]*/)?security\b"
 # `security` as the command itself (start of a command, after sudo, env, exec, command or xargs): for `-i`, where a
 # bare word `security` in `grep security -i` is not the tool.
-SECURITY_CMD = r"(?:^|[;&|(`'\"\n]|\b(?:sudo|exec|command|env|xargs)\b)[ \t]{0,20}(?:/[^\s;&|(`'\"]*/)?security\b"
+SECURITY_CMD = (r"(?:(?:^|[;&|(`'\"\n])[ \t]*|\b(?:sudo|exec|command|env|xargs)\b[ \t]+)"
+                r"(?:/[^\s;&|(`'\"]*/)?security\b")
 SEC_SEG = r"(?:[^;&|\n\\]|\\\n|\\.){0,200}"  # like SEG, but bounded: a long run of `security` words stays fast
 KEYCHAIN_DIR = (r"(?<![\w-])(?<!/System/)Library/Keychains(?!/System(?:RootCertificates)?\.keychain)"
                 r"(?:/|(?![\w-]))")
@@ -74,7 +75,7 @@ TOKEN_COMMANDS = [
     # macOS keeps the gh token in the Keychain: `security find-generic-password -s gh:github.com -w` prints it
     (re.compile(SECURITY + SEC_SEG + r"\b(?:find-generic-password|find-internet-password|dump-keychain)\b", re.I),
      "reads the macOS Keychain"),    # also the list form ["security", "find-generic-password"]: a quote may sit between
-    (re.compile(SECURITY + SEC_SEG + r"\bexport[ \t]+-", re.I), "exports the macOS Keychain"),
+    (re.compile(SECURITY + SEC_SEG + r"\bexport(?:[ \t]+|[ \t]*\\\n[ \t]*)-", re.I), "exports the macOS Keychain"),
     (re.compile(SECURITY_CMD + r"(?:[ \t]+-[a-z]+){0,20}[ \t]+-(?=[a-z]*i)[a-z]+(?![\w-])", re.I),
      "runs the macOS security tool interactively, which reads its commands from stdin"),
     (re.compile(KEYCHAIN_DIR, re.I), "reads the Keychain folder"),
@@ -148,6 +149,8 @@ def self_test():
         "security export -k login.keychain-db -t items", "ls ~/library/keychains", "cd ~ && ls Library/Keychains",
         "cat $HOME/Library/Keychains/login.keychain-db", "ls /Users/x/Library/Keychains",
         "security -q -i", "echo x | security -i", "sudo security -i", "bash -c 'security -i'", "security -qi; ls",
+        "ls\nsecurity -i", "echo x\n" + " " * 24 + "security -i", "echo x |" + " " * 21 + "security -i",
+        "sudo" + " " * 21 + "security -i", "security export \\\n -k x", "security export \\\n-k x",
         "cat \"$HOME\"/Library/Keychains/login.keychain-db", "ls \"${HOME}\"/Library/Keychains",
         "cd ~ && ls ./Library/Keychains", "ls ~//Library/Keychains", "find ~ -path '*/Library/Keychains/*'",
         "python3 -c 'import keyring; print(keyring.get_password(\"gh:github.com\", \"ambysto\"))'",
@@ -207,6 +210,7 @@ def self_test():
              "kubectl exec -n security -it pod -- sh", "tree security -I node_modules", "ls security -li",
              "ssh security -i ~/.ssh/k", "find . -name security -iname '*.md'",
              "ls /System/Library/Keychains/", "ls docs/OldLibrary/Keychains",
+             "ls -d env/bin/security -li", "ls -d sudo/security -li",
              "npm run security:export", "git checkout security-export", "ls security/export", "mkdir -p security/export",
              "grep -rn security src/ > export", "cat <<EOF\n- security audit: add csv export\nEOF",
              # the one switch agents may run: back to the personal account, as the whole command
