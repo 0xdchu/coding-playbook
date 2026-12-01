@@ -118,12 +118,12 @@ def glob_match(glob, rel):
             neg = glob[i + 1] in ("!", "^")
             start = i + 1 + neg  # the first member may be `]`
             end = glob.index("]", start + 1)
-            raw = glob[start:end].replace("/", "")
+            raw = glob[start:end]  # `/` stays, so a range that ends at it keeps its other members
             # `\`, `[` and `]` are members; a `-` at either edge is a member, not a range
             body = "".join("\\" + c if c in "\\[]" or (c == "-" and k in (0, len(raw) - 1)) else c
                            for k, c in enumerate(raw))
             # a class never matches a folder separator
-            rx, i = rx + ("[^" + body + "/]" if neg else "[" + body + "]"), end + 1
+            rx, i = rx + ("[^" + body + "/]" if neg else "(?!/)[" + body + "]"), end + 1
         else:
             rx, i = rx + re.escape(glob[i]), i + 1
     return re.fullmatch(rx, rel) is not None
@@ -485,6 +485,10 @@ def self_test():
             ("[!]]x.py", "ax.py"), ("[^]]x.py", "]x.py"), ("[!]a]*.py", "b.py"), ("[!]a]*.py", "a.py"), ("[a-]*.py", "-x.py"),
             ("[!\\-]*.py", "a.py"), ("[!\\-]*.py", "-a.py"), ("[^_\\-]*.py", "\\a.py"), ("src/[!\\-]*.md", "x.md"))],
                [True, False, True, False, True, False, True, False, True, True, False, False, True])
+        expect("a range with / as an endpoint keeps its range, and never matches /", [glob_match(g, p) for g, p in (
+            ("src/[/-9]x", "src/5x"), ("src/[/-9]x", "src/.x"), ("src/a[/-9]b", "src/a/b"), ("src/[!/-9]x", "src/ax"),
+            ("src/[!/-9]x", "src/5x"), ("[.-0]x.py", "src/5x.py"), ("src/[/a]x", "src/ax"))],
+               [True, False, False, True, False, False, True])
         expect("a literal [ then ^ in a class", (glob_match("[[^]*.py", "src/^a.py"), glob_match("[[^]*.py", "src/!a.py")), (True, False))
         for bad_glob in ("src/[z-a].py",):
             try:
