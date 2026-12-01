@@ -114,12 +114,15 @@ def glob_match(glob, rel):
             rx, i = rx + "[^/]*", i + 1
         elif glob[i] == "?":
             rx, i = rx + "[^/]", i + 1
-        elif glob[i] == "[" and "]" in glob[i + 2:]:
-            end = glob.index("]", i + 2)
-            body = glob[i + 1:end]
-            body = body.replace("\\", "\\\\").replace("[", "\\[").replace("/", "")  # `[` inside a class is literal
-            body = "^/" + body[1:] if body[:1] in ("!", "^") else body  # a class never matches a folder separator
-            rx, i = rx + "[" + body + "]", end + 1
+        elif glob[i] == "[" and "]" in glob[i + 2 + (glob[i + 1:i + 2] in ("!", "^")):]:
+            neg = glob[i + 1] in ("!", "^")
+            start = i + 1 + neg  # the first member may be `]`
+            end = glob.index("]", start + 1)
+            body = glob[start:end].replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("/", "")
+            if body.startswith("-"): body = "\\" + body  # a `-` at either edge is a member, not a range
+            if body.endswith("-") and not body.endswith("\\-"): body = body[:-1] + "\\-"
+            # a class never matches a folder separator
+            rx, i = rx + ("[^" + body + "/]" if neg else "[" + body + "]"), end + 1
         else:
             rx, i = rx + re.escape(glob[i]), i + 1
     return re.fullmatch(rx, rel) is not None
@@ -474,8 +477,12 @@ def self_test():
                                                              glob_match("src/test[^s]*.py", "src/testa.py")), (False, False, True))
         expect("[^…] negates in a glob with no / too", (glob_match("[^_]*.py", "src/a.py"), glob_match("[^_]*.py", "src/_a.py")), (True, False))
         for g, name in (("[[^]*.py", "^a.py"), ("[[^]*.py", "!a.py"), ("[!_]*.py", "a.py"), ("*.[ch]", "x.c"), ("?.py", "a.py"),
-                        ("[]a]*.py", "]x.py"), ("*.py", "a.txt")):
+                        ("[]a]*.py", "]x.py"), ("[!-_]*.py", "Main.py"), ("[!-.]*.md", "a.md"), ("[!]]x.py", "ax.py"), ("[^]]x.py", "ax.py"), ("[!]a]*.py", "b.py"), ("[a-]*.py", "-x.py"), ("*.py", "a.txt")):
             expect(f"a glob with and without a folder agree: {g} on {name}", glob_match(g, "src/" + name), glob_match("src/" + g, "src/" + name))
+        expect("negated classes with `-` or `]` first", [glob_match(g, "src/" + n) for g, n in (
+            ("[!-_]*.py", "Main.py"), ("[!-_]*.py", "-a.py"), ("[!-.]*.md", "a.md"), ("[!-.]*.md", ".a.md"),
+            ("[!]]x.py", "ax.py"), ("[^]]x.py", "]x.py"), ("[!]a]*.py", "b.py"), ("[!]a]*.py", "a.py"), ("[a-]*.py", "-x.py"))],
+               [True, False, True, False, True, False, True, False, True])
         expect("a literal [ then ^ in a class", (glob_match("[[^]*.py", "src/^a.py"), glob_match("[[^]*.py", "src/!a.py")), (True, False))
         for bad_glob in ("src/[z-a].py",):
             try:
