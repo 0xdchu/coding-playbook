@@ -1,4 +1,4 @@
-status: draft # draft → planned → building → verified
+status: planned # draft → planned → building → verified
 
 # Plan: converge fails on unapproved lint suppressions
 
