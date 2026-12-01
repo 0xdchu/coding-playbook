@@ -489,8 +489,9 @@ def self_test():
         expect("a range with / as an endpoint keeps its range, and never matches /", [glob_match(g, p) for g, p in (
             ("src/[/-9]x", "src/5x"), ("src/[/-9]x", "src/.x"), ("src/a[/-9]b", "src/a/b"), ("src/[!/-9]x", "src/ax"),
             ("src/[!/-9]x", "src/5x"), ("src/a[.-0]b", "src/a/b"), ("src/a[+-9]b", "src/a/b"), ("src/[/a]x", "src/ax"),
-            ("[/-9]x.py", "src/5x.py"), ("[/-9]x.py", "5x.py"), ("src/[a/-z]x", "src/5x"))],
-               [True, False, False, True, False, False, False, True, True, True, True])
+            ("[/-9]x.py", "src/5x.py"), ("[/-9]x.py", "5x.py"), ("src/[a/-z]x", "src/5x"),
+            ("a**/b.py", "ax/b.py"), ("**/a**b", "a/xb"))],
+               [True, False, False, True, False, False, False, True, True, True, True, True, True])
         expect("a literal [ then ^ in a class", (glob_match("[[^]*.py", "src/^a.py"), glob_match("[[^]*.py", "src/!a.py")), (True, False))
         for bad_glob in ("src/[z-a].py", "[a-/]x", "[/--]x"):
             try:
