@@ -702,7 +702,11 @@ def git(top, *args):
 
 def git_paths(top, *args):
     """Paths from a `-z` git listing: raw, never C-quoted, whatever characters they hold."""
-    return {p for p in git(top, *args, "-z").split("\0") if p}
+    out = subprocess.run(["git", "-C", str(top), *args, "-z"], capture_output=True)
+    if out.returncode != 0:
+        raise Malformed(f"git {' '.join(args)}: {out.stderr.decode('utf-8', 'replace').strip()}")
+    # a name that is not UTF-8 keeps its bytes (surrogateescape), so it can be passed back to git and opened
+    return {p for p in os.fsdecode(out.stdout).split("\0") if p}
 
 
 def changed_paths(top, base):
@@ -741,10 +745,11 @@ def floor_notes(top, base, paths, own):
     for p in paths:
         if p in own or p.endswith(".md") or p in untracked:
             continue
-        # one file at a time, the pathspec literal, colour, external diff, textconv and binary detection off, and hunk
+        # one file at a time, the pathspec literal, colour, external diff, textconv, binary detection and blank-empty
+        # context (`diff.suppressBlankEmpty`) off, and hunk
         # lines taken by the hunk header's counts: no header-shaped content line, user diff setting, attribute or odd
         # path name can hide a line or move it to the wrong file (CPB-18)
-        diff = git(top, "--literal-pathspecs", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
+        diff = git(top, "--literal-pathspecs", "-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
                    "--text", "--unified=0", mb, "--", p)
         old_left = new_left = 0
         for raw in diff.split("\n"):
@@ -872,7 +877,7 @@ def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
             if plan_path.name.endswith(".plan.md"):
                 own.add(plan_path.relative_to(top).as_posix()[: -len(".plan.md")] + ".md")
             notes += floor_notes(top, base, paths, own)[0]
-        except (Malformed, ValueError):
+        except (Malformed, ValueError, OSError):
             pass
         return notes, []
     top = Path(git(plan_path.parent, "rev-parse", "--show-toplevel").strip()).resolve()
@@ -1335,6 +1340,7 @@ def self_test():
         run("checkout", "-qb", "kinds-base", "floor-base")
         (repo / "src" / "moved.py").write_text("b = 2  # " + "noqa\n1\n2\n3\n4\n")
         (repo / "src" / "gone.py").write_text("c = 3  # " + "type: ignore\n")
+        (repo / "src" / "blank.py").write_text("a = 1\n\nb = 2\n" + "x\n" * 6 + "c = 3\n")
         run("add", ".")
         run("commit", "-qm", "kinds base")
         run("checkout", "-qb", "kinds-work")
@@ -1356,9 +1362,12 @@ def self_test():
         (repo / "src" / "nodiff.py").write_text("x = 1  # " + "noqa\n")
         (repo / "src" / "star*.py").write_text("a = 1\n")
         (repo / "src" / "starfoo.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "blank.py").write_text("a = 10\n\nb = 20\n" + "x\n" * 6 + "c = 30\nd = 4  # " + "noqa\n")
+        (repo / "src" / os.fsdecode(b"caf\xe9.py")).write_text("x = 1  # " + "noqa\n")
         (repo / "intent" / "x.main.flow.json").write_text('{"note": "# ' + 'noqa"}\n')
         run("add", "src")
         (repo / "src" / "back\\slash.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / os.fsdecode(b"caf\xe9_u.py")).write_text("x = 1  # " + "noqa\n")
         (repo / "src" / "cr_u.py").write_bytes(b"x = 1\rimport os  # " + b"noqa\n")
         (repo / "src" / "edge_u.py").write_text("def f(floor: float = g()):  # " + "type: ignore\n")
         for kind, lines in S.items():
@@ -1377,7 +1386,10 @@ def self_test():
                 "unapproved suppression: src/cr_u.py: noqa (+1): `# " + "noqa`",
                 "unapproved suppression: src/nodiff.py: noqa (+1): `# " + "noqa`",
                 "unapproved suppression: src/starfoo.py: noqa (+1): `# " + "noqa`",
-                "unapproved suppression: src/edge_u.py: type-ignore (+1): `# " + "type: ignore`"]
+                "unapproved suppression: src/edge_u.py: type-ignore (+1): `# " + "type: ignore`",
+                "unapproved suppression: src/blank.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: " + os.fsdecode(b"src/caf\xe9.py") + ": noqa (+1): `# " + "noqa`",
+                "unapproved suppression: " + os.fsdecode(b"src/caf\xe9_u.py") + ": noqa (+1): `# " + "noqa`"]
         want = sorted(want + edge)
         expect("each kind is a gap, tracked and untracked, past header-shaped lines, a `floor:` word and a space in the "
                "path; a move, a removal and Markdown are not", sorted(k_gaps), want)
@@ -1385,9 +1397,12 @@ def self_test():
         expect("the kind cases add up", lines_total, 23)
         run("config", "color.ui", "always")
         run("config", "color.diff", "always")
-        expect("forced colour hides no line", sorted(converge(plan, base="kinds-base")[1]), want)
-        run("config", "--unset", "color.ui")
-        run("config", "--unset", "color.diff")
+        run("config", "diff.interHunkContext", "1")
+        run("config", "diff.suppressBlankEmpty", "true")
+        expect("forced colour, merged hunks and blank-empty context hide no line",
+               sorted(converge(plan, base="kinds-base")[1]), want)
+        for key in ("color.ui", "color.diff", "diff.interHunkContext", "diff.suppressBlankEmpty"):
+            run("config", "--unset", key)
         expect("converge exits 1 on an unapproved suppression",
                cli("converge", str(plan), "--base", "kinds-base").returncode, 1)
         plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/tracked_*`\n- suppress: `src/**` " + " ".join(KINDS) + "\n"
@@ -1419,6 +1434,15 @@ def self_test():
         (repo / "src" / "locked.py").chmod(0)
         nt_notes, nt_gaps = converge(plan, base="kinds-base")
         (repo / "src" / "locked.py").chmod(0o644)
+        saved_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = ""
+        try:
+            no_git = converge(plan, base="kinds-base")
+        except OSError as e:
+            no_git = ([], [f"raised {e}"])
+        finally:
+            os.environ["PATH"] = saved_path
+        expect("a plan without Tasks passes when git is missing", no_git[1], [])
         expect("an unreadable untracked file is noted, not fatal",
                any(n.startswith("floor: src/locked.py: not read") for n in nt_notes) or os.geteuid() == 0, True)
         expect("a plan without Tasks passes with suppressions", nt_gaps, [])
@@ -1771,6 +1795,10 @@ def map_self_test():
 
 
 def main(argv):
+    try:  # a path that is not UTF-8 prints escaped instead of crashing the report
+        sys.stdout.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
     if argv == ["--self-test"]:
         return self_test()
     if len(argv) == 2 and argv[0] in ("clarify", "map"):
