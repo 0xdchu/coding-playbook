@@ -7,7 +7,8 @@
   python maint/install.py --settings also merge rules/global/settings-defaults.json (enabledPlugins, skillOverrides)
                                        into ~/.claude/settings.json and register the session hooks (owner-token guard,
                                        save-it SessionStart and PreCompact, the loop's Stop and SubagentStop, the
-                                       session graph's SessionEnd and SessionStart), backing it up first
+                                       session graph's SessionEnd and SessionStart, the session gates,
+                                       the edit-lint PostToolUse and PreToolUse), backing it up first
   python maint/install.py --check    change nothing; exit 1 if the installed copy differs from this repo
   python maint/install.py --help     print this and change nothing; any other argument: exit 2, nothing written
 
@@ -92,6 +93,8 @@ LOOP_REVIEW_COMMAND = 'python3 "$HOME/.claude/hooks/loop/loop-stop.py" subagent-
 GRAPH_COMMAND = 'python3 "$HOME/.claude/hooks/graph/graph-hook.py" {mode} || true'
 # Session gates (APS-66): branch names, trees a running subagent read, lesson recall. Mistake guards: `|| true`.
 GATES_COMMAND = 'python3 "$HOME/.claude/hooks/gates/session-gates.py" {mode} || true'
+# Per-edit lint (CPB-19): feedback after an edit, never a gate; `|| true` so it can never block. 90 s: its own budget is 60.
+EDIT_LINT_COMMAND = 'python3 "$HOME/.claude/hooks/edit-lint/edit-lint.py" {mode} || true'
 SESSION_HOOKS = [
     ("owner-token guard hook", "PreToolUse",
      {"matcher": "Bash|Read|Grep|Glob", "hooks": [{"type": "command", "command": GUARD_COMMAND}]}),
@@ -115,6 +118,12 @@ SESSION_HOOKS = [
       "hooks": [{"type": "command", "command": GATES_COMMAND.format(mode="pre-tool"), "timeout": 30}]}),
     ("session gates SubagentStop hook", "SubagentStop",
      {"hooks": [{"type": "command", "command": GATES_COMMAND.format(mode="subagent-stop"), "timeout": 10}]}),
+    ("edit-lint PostToolUse hook", "PostToolUse",
+     {"matcher": "Edit|Write|MultiEdit|NotebookEdit",
+      "hooks": [{"type": "command", "command": EDIT_LINT_COMMAND.format(mode="post-tool"), "timeout": 90}]}),
+    ("edit-lint PreToolUse hook", "PreToolUse",
+     {"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+      "hooks": [{"type": "command", "command": EDIT_LINT_COMMAND.format(mode="pre-tool"), "timeout": 10}]}),
 ]
 # Global instructions, between markers, keeping everything else in the file byte for byte. Read and checked here,
 # before anything is written, so a refusal leaves the machine as it was; written further down.
@@ -193,6 +202,7 @@ install_file(ROOT / "hooks" / "loop" / "loop-stop.py", HOME / "hooks" / "loop" /
 install_file(ROOT / "hooks" / "loop" / "loop-wake.py", HOME / "hooks" / "loop" / "loop-wake.py")  # its timer: loop-wake.py install
 install_file(ROOT / "hooks" / "graph" / "graph-hook.py", HOME / "hooks" / "graph" / "graph-hook.py")
 install_file(ROOT / "hooks" / "gates" / "session-gates.py", HOME / "hooks" / "gates" / "session-gates.py")
+install_file(ROOT / "hooks" / "edit-lint" / "edit-lint.py", HOME / "hooks" / "edit-lint" / "edit-lint.py")
 
 # Agents
 for src in sorted((ROOT / "rules" / "agents").glob("*.md")):

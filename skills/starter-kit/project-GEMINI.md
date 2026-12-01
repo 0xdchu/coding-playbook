@@ -7,6 +7,7 @@
 These commands are the default checks of a builder's task contract (`dispatch.py --check`): each must run from the repo root with no prompt, and any file it writes (lock file, snapshot, generated code) must be allowed in the contract, or the builder's run locks.
 - Unit: `<test command>`
 - Build or lint: `<command>` (0 warnings)
+- Per-edit lint (optional): `.claude/lint.json` maps globs to per-file lint commands that the edit-lint hook runs after each edit, once the owner approved it (`<per-file lint command, e.g. ruff check --quiet>`)
 - <Any end-to-end, replay or golden check, and when it is required>
 - Owner-only or other-machine checks: <list them, so agents write "not run" instead of guessing>
 

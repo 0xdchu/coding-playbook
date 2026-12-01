@@ -1,4 +1,4 @@
-status: planned # draft → planned → building → verified
+status: building # draft → planned → building → verified
 
 # Plan: per-edit lint hook
 
@@ -80,3 +80,27 @@ Design notes:
 9. `converge` on the build branch: no gap; hard-reviewer PASS.
 
 ## Result
+1. PASS, `edit-lint.py --self-test` on a scratch repo with a fake linter:
+   - An approved file runs both matching commands in order, each with the path relative to the top as its last argument (`src/deep/er/b.py`). The failing output reaches the text for the agent. A pass shows nothing.
+   - No lint file, and no matching glob, give nothing within 1 s.
+   - The globs `src/**/*.py` (which also matches a file right in `src/`), `docs/*.md` (one folder only), `*.py` and `a*.py` (matched against the file name in any folder) behave as specified.
+   - A notebook edit works. Other tools, a deleted file and a file outside any repo give nothing.
+2. PASS, same self-test: an unapproved lint file runs nothing and gives the approval message once per session ID, and again for a new one. A changed file (now `touch PWNED`) is not approved, and `PWNED` stays absent. A linked worktree uses its clone's approval.
+3. PASS, same self-test: `approve` without a terminal exits 3 and stores nothing. Under a pty, `no` stores nothing (exit 1), and `yes` shows the commands and stores the hash (exit 0). `approve` refuses an unparsable file and a folder outside git (exit 2). pre-tool denies a Write into the store, an Edit by a `~` path, a Bash command naming the store, and `… | edit-lint.py approve`. It allows an ordinary edit, `git status`, the hook's own folder and the self-test. The hook process prints a PreToolUse deny.
+4. PASS, same self-test, never breaks:
+   - Unparsable lint files give one line, and 4 bad shapes are refused.
+   - A missing linter gives one line (exit 127).
+   - With the limit lowered to 1 s, `slowlint` is stopped and its sleeping child killed. With the 1.5 s budget, the later command is skipped and named.
+   - A fixer that changes the file is named.
+   - 100 lines of output are cut to 60, with `… 40 more line(s) cut`, and the character cap holds.
+   - Bad hook JSON, odd input and no git on PATH: exit 0, at most one line.
+
+   Mutation check: 18 weakening mutants, all caught. They are the approval check, the once-per-session mark, the terminal and `yes` checks, the process-group kill, the budget, the changed-file note, the line cap, the name-only and `**/` glob rules, `*` staying in one folder, the clone ID, the three pre-tool checks, and the catch-all.
+5. PASS: `maint/check.py` passes, and runs this self-test; its installer test now expects the PostToolUse entry and the edit-lint PreToolUse entry. In a scratch HOME, `install.py --settings` exits 0 and registers `… edit-lint.py post-tool || true` and `… pre-tool || true`. A second install exits 0 and leaves `settings.json` unchanged. `--check` exits 0.
+6. PASS, read:
+   - README, the `hooks/edit-lint/edit-lint.py` row: "Per-edit lint: after each file edit, runs the commands of the repo's `.claude/lint.json` on that file and gives failures to the agent (never blocks). A lint file runs only once the owner approved its exact content in their own terminal: `python3 ~/.claude/hooks/edit-lint/edit-lint.py approve <repo>` …"
+   - The starter-kit Verify line in its CLAUDE, AGENTS and GEMINI templates: "Per-edit lint (optional): `.claude/lint.json` maps globs to per-file lint commands that the edit-lint hook runs after each edit, once the owner approved it".
+7. PASS, live: a headless Claude Code session (`claude -p`, Haiku 5.5) on a scratch repo, with only this hook in its settings and an approval in a scratch HOME:
+   - Writing `a.txt` with `bad` gave the agent: "lint: `…/livelint a.txt` (exit 1) a.txt:1: found the word bad (LIVE-LINT)".
+   - Writing `b.txt` with `good` gave "no hook message".
+8. PASS, `sdlc-check.py map .`: 0 gaps. The Architecture view gained an `edit_lint` node (Guards) with the edge `claude_code → edit_lint` (PostToolUse), and the moved install and check citations were re-pointed.

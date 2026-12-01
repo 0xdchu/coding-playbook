@@ -382,12 +382,12 @@
       "sources": [
         {
           "path": "maint/install.py",
-          "line": 67,
+          "line": 68,
           "label": "def install_file"
         },
         {
           "path": "maint/install.py",
-          "line": 96,
+          "line": 99,
           "label": "PreToolUse"
         }
       ],
@@ -470,7 +470,7 @@
       "sources": [
         {
           "path": "maint/install.py",
-          "line": 96,
+          "line": 99,
           "label": "PreToolUse"
         }
       ],
@@ -534,7 +534,7 @@
       "sources": [
         {
           "path": "maint/check.py",
-          "line": 261,
+          "line": 262,
           "label": "0xdchu/1prompt"
         }
       ],
@@ -666,6 +666,23 @@
       ],
       "row": 4,
       "col": 1
+    },
+    {
+      "id": "edit_lint",
+      "label": "edit-lint.py",
+      "sublabel": "Lints each edited file with the repo's owner-approved .claude/lint.json; feedback, never a gate",
+      "boundary": "guards",
+      "layer": "security",
+      "sources": [
+        {
+          "path": "hooks/edit-lint/edit-lint.py",
+          "line": 559,
+          "label": "main",
+          "end_line": 561
+        }
+      ],
+      "row": 3,
+      "col": 2
     }
   ],
   "edges": [
@@ -823,6 +840,11 @@
       "from": "graph_cli",
       "to": "graph_core",
       "label": "reads and checks sources"
+    },
+    {
+      "from": "claude_code",
+      "to": "edit_lint",
+      "label": "PostToolUse"
     }
   ]
 }
