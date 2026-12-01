@@ -9,17 +9,22 @@ back to the agent at once. Feedback, never a gate: `converge`, the builder's che
 
 The repo's lint file is `.claude/lint.json` at its top:
   {"lint": [{"glob": "*.py", "command": "ruff check --quiet"}, {"glob": "src/**/*.ts", "command": "npx eslint"}]}
-Each command whose glob matches the edited path (relative to the top, `/` separators; `**/` matches zero or more
-folders; a glob with no `/` matches the file name in any folder) runs through /bin/sh from the top, as
-`<command> <path>`, in the file's order. Exit 0 passes and shows nothing; any other exit gives the agent the command,
+Printable text only, and every glob must be valid, or the file is refused. Each command whose glob matches the edited
+path (relative to the top, `/` separators; `**/` matches zero or more folders; `*`, `?` and `[…]`/`[!…]` never match
+a `/`; a glob with no `/` matches the file name in any folder) runs through /bin/sh from the top, as `<command> <path>`
+(`./<path>` when the path starts with `-`), in the file's order; a signal to the hook kills the running command. Exit 0 passes and shows nothing; any other exit gives the agent the command,
 the path and the output (60 lines, 6,000 characters at most). 30 s per command, 60 s for all commands of one edit
 (EDIT_LINT_TIMEOUT and EDIT_LINT_BUDGET override them, for the self-test).
 
 Trust: a lint file runs only while its exact bytes match a content the owner approved for that clone (all work trees
-of one clone share it). Approvals live in ~/.claude/edit-lint/approvals.json; `approve` needs a terminal and a typed
-`yes`, which an agent's shell does not have, and pre-tool denies an agent's tool call that names
-~/.claude/edit-lint/ or runs `edit-lint.py approve`. Like the owner-token guard, pre-tool catches mistakes and casual
-use, not a script file or words split or encoded to hide them.
+of one clone share it). Approvals live in ~/.claude/edit-lint/approvals.json. `approve` asks for a typed `yes` on a
+terminal, which stops a plain call from an agent's shell but not one wrapped in a pseudo-terminal (`script`), so the
+fence is pre-tool: it denies an edit-tool path in the store (case-folded) and a Bash command whose raw text names
+`.claude/edit-lint`, `edit-lint/approvals` or `edit-lint/seen`, or `edit-lint.py approve` (pipes, eval, `sh -c`,
+`script --command`, `$( )` included). Only the plain text of a message flag (`git commit -m`/`-am`, `--message`,
+`--body`, `--title`, `--notes`, with no `$( )` or backtick) is taken out first; a heredoc, a file body or a grep that names
+them is refused too (the price of reading raw text). Like the owner-token guard, it catches mistakes and casual use, not a script file, a variable or
+words split or encoded to hide them.
 
 The hook never blocks: post-tool and pre-tool always exit 0, and any error becomes at most one line to the agent.
 Edits made through shell commands are not seen.
@@ -42,7 +47,6 @@ EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 MAX_LINES, MAX_CHARS = 60, 6000
 SEEN_DAYS = 7
 RUNNING = [None]  # the process group of the lint command running now, killed if the hook itself is stopped
-MESSAGE_FLAGS = {"-m", "--message", "--body", "--title", "--notes", "-F", "--file", "--body-file"}
 
 
 def on_signal(signum, frame):
@@ -83,6 +87,10 @@ def parse_lint(data):
                 or not all(isinstance(entry[k], str) and entry[k].strip() for k in ("glob", "command")):
             raise Unparsable(f"entry {i} needs exactly a non-empty `glob` and `command`")
         g, c = entry["glob"].strip(), entry["command"].strip()
+        try:
+            glob_match(g, "x")
+        except re.error as e:
+            raise Unparsable(f"entry {i}: the glob {g!r} is not valid ({e})")
         if not (g.isprintable() and c.isprintable()):
             raise Unparsable(f"entry {i} holds a control or invisible character; write plain text so the owner sees "
                              "exactly what runs")
@@ -109,8 +117,9 @@ def glob_match(glob, rel):
         elif glob[i] == "[" and "]" in glob[i + 2:]:
             end = glob.index("]", i + 2)
             body = glob[i + 1:end]
-            body = "^" + body[1:] if body.startswith("!") else body
-            rx, i = rx + "[" + body.replace("\\", "\\\\").replace("/", "") + "]", end + 1
+            body = body.replace("\\", "\\\\").replace("/", "")
+            body = "^/" + body[1:] if body.startswith("!") else body  # a class never matches a folder separator
+            rx, i = rx + "[" + body + "]", end + 1
         else:
             rx, i = rx + re.escape(glob[i]), i + 1
     return re.fullmatch(rx, rel) is not None
@@ -276,11 +285,8 @@ def pre_tool(event):
         if isinstance(raw, str) and raw:
             p = Path(os.path.expanduser(raw))
             p = p if p.is_absolute() else Path(event.get("cwd") or os.getcwd()) / p
-            try:
-                p.resolve().relative_to(where)
-                return why
-            except ValueError:
-                return ""
+            inside = str(p.resolve()).casefold() + "/"  # case-folded: a case-insensitive disk (macOS) is one folder
+            return why if inside.startswith(str(where).casefold() + "/") else ""
     if tool == "Bash":
         cmd = params.get("command")
         if isinstance(cmd, str) and touches_store_or_approves(cmd, str(where)):
@@ -288,38 +294,38 @@ def pre_tool(event):
     return ""
 
 
-def words(cmd, depth=0):
-    """The command's words; the argument of a shell's `-c` (`sh -c`, `script -qec`, …) is split again. The text of a
-    message flag (`-m`, `--body`, …) is dropped, so a commit message or PR body that names the store is not refused."""
+STORE_TEXT = re.compile(r"\.claude/edit-lint|edit-lint/(?:approvals|seen)", re.I)
+APPROVE_TEXT = re.compile(r"edit-lint\.py['\"]?\s+['\"]?approve\b", re.I)
+
+
+def plain_messages(cmd):
+    """The literal text of message flags (`git commit -m/-am/-qm`, `--message`, `--body`, `--title`, `--notes`) that
+    runs nothing ($( ) or a backtick inside it still counts), so a commit message or PR body naming the store passes."""
     try:
         parts = shlex.split(cmd, comments=False)
     except ValueError:
-        parts = cmd.split()
-    out, skip = [], False
-    for i, w in enumerate(parts):
-        if skip:
-            skip = False
-            continue
-        if w in MESSAGE_FLAGS:
-            skip = True
-            continue
-        if w.startswith(("--message=", "--body=", "--title=")):
-            continue
-        if depth < 3 and i and re.fullmatch(r"-[a-z]*c", parts[i - 1]) and re.search(r"\s", w):
-            out += words(w, depth + 1)
-        else:
-            out += [x for x in re.split(r"[;&|()<>]+", w) if x]
-    return out
+        return []
+    texts = []
+    for i, w in enumerate(parts[:-1]):
+        if w in ("--message", "--body", "--title", "--notes") or re.fullmatch(r"-[a-zA-Z]*m", w):
+            arg = parts[i + 1]
+            if "$(" not in arg and "`" not in arg:
+                texts.append(arg)
+    for w in parts:
+        m = re.match(r"--(?:message|body|title|notes)=(.*)", w, re.S)
+        if m and "$(" not in m[1] and "`" not in m[1]:
+            texts.append(m[1])
+    return texts
 
 
 def touches_store_or_approves(cmd, where):
-    ws = words(cmd)
-    for i, w in enumerate(ws):
-        if ".claude/edit-lint" in w or where in w or re.search(r"(?:^|/)edit-lint/(?:approvals|seen)", w):
-            return True
-        if w.endswith("edit-lint.py") and i + 1 < len(ws) and ws[i + 1] == "approve":
-            return True
-    return False
+    """Raw-text check, so pipes, eval, `sh -c`, `script --command`, `$( )` and links are all seen; only the plain text
+    of a message flag is taken out first."""
+    text = cmd
+    for msg in plain_messages(cmd):
+        text = text.replace(msg, " ")
+    folded = text.casefold()
+    return bool(STORE_TEXT.search(text) or where.casefold() in folded or APPROVE_TEXT.search(text))
 
 
 def approve(argv):
@@ -485,6 +491,13 @@ def self_test():
         expect("glob `docs/*.md` stays in one folder", glob_match("docs/*.md", "docs/x/y.md"), False)
         expect("glob without / matches a name in any folder", glob_match("*.py", "a/b/c.py"), True)
         expect("glob without / matches the name, not the whole path", glob_match("a*.py", "src/ab.py"), True)
+        expect("a negated class never crosses a folder", glob_match("src/test[!s]*.py", "src/test/a.py"), False)
+        for bad_glob in ("src/[z-a].py",):
+            try:
+                parse_lint(json.dumps({"lint": [{"glob": bad_glob, "command": "x"}]}).encode())
+                failures.append(f"parse_lint accepted the glob {bad_glob}")
+            except Unparsable:
+                pass
         expect("brackets in a glob with /", (glob_match("src/*.[ch]", "src/a.c"), glob_match("src/*.[!ch]", "src/a.c"),
                                               glob_match("src/*.[ch]", "src/a.py")), (True, False, False))
         expect("notebook edits use notebook_path",
@@ -615,7 +628,16 @@ def self_test():
                          ("Bash running approve", {"tool_name": "Bash", "tool_input": {"command": "yes | python3 ~/.claude/hooks/edit-lint/edit-lint.py approve ."}}),
                          ("a relative path after cd", {"tool_name": "Bash", "tool_input": {"command": "cd ~/.claude && cp /tmp/a.json edit-lint/approvals.json"}}),
                          ("approve inside script -qec", {"tool_name": "Bash", "tool_input": {"command": "script -qec \"python3 /x/edit-lint.py 'approve' .\" /dev/null"}}),
-                         ("approve inside bash -c", {"tool_name": "Bash", "tool_input": {"command": "bash -c 'python3 ~/.claude/hooks/edit-lint/edit-lint.py approve .'"}})]:
+                         ("approve inside bash -c", {"tool_name": "Bash", "tool_input": {"command": "bash -c 'python3 ~/.claude/hooks/edit-lint/edit-lint.py approve .'"}}),
+                         ("script --command", {"tool_name": "Bash", "tool_input": {"command": 'yes | script -qe --command "python3 ~/.claude/hooks/edit-lint/edit-lint.py approve ." /dev/null'}}),
+                         ("eval", {"tool_name": "Bash", "tool_input": {"command": 'eval "python3 x/edit-lint.py approve ."'}}),
+                         ("echo into sh", {"tool_name": "Bash", "tool_input": {"command": 'echo "python3 x/edit-lint.py approve ." | sh'}}),
+                         ("$( ) inside --body", {"tool_name": "Bash", "tool_input": {"command": 'gh pr comment 1 --body "$(cp /tmp/a.json ~/.claude/edit-lint/approvals.json)"'}}),
+                         ("a link to the store", {"tool_name": "Bash", "tool_input": {"command": "ln -s -F ~/.claude/edit-lint /tmp/x"}}),
+                         ("upper case", {"tool_name": "Bash", "tool_input": {"command": "cp a ~/.claude/EDIT-LINT/approvals.json"}}),
+                         ("Write by upper-case path", {"tool_name": "Write", "tool_input": {"file_path": st.upper() + "/approvals.json"}}),
+                         ("a heredoc body (refused on purpose)", {"tool_name": "Bash", "tool_input": {"command": "cat > /tmp/b.md <<'E'\nrun edit-lint.py approve <repo>\nE"}}),
+                         ("a grep for the words (refused on purpose)", {"tool_name": "Bash", "tool_input": {"command": 'grep -n "edit-lint.py approve" README.md'}})]:
             expect(f"pre-tool denies: {name}", bool(pre_tool(ev)), True)
         for name, ev in [("an ordinary edit", {"tool_name": "Edit", "tool_input": {"file_path": str(repo / "src/a.py")}}),
                          ("an ordinary command", {"tool_name": "Bash", "tool_input": {"command": "git status"}}),
@@ -623,7 +645,9 @@ def self_test():
                          ("the self-test", {"tool_name": "Bash", "tool_input": {"command": "python3 hooks/edit-lint/edit-lint.py --self-test"}}),
                          ("a commit message naming approve", {"tool_name": "Bash", "tool_input": {"command": 'git commit -m "run edit-lint.py approve <repo> in a terminal"'}}),
                          ("a PR body naming the store", {"tool_name": "Bash", "tool_input": {"command": 'gh pr create --title t --body "approvals live in ~/.claude/edit-lint/approvals.json"'}}),
-                         ("a grep for the words", {"tool_name": "Bash", "tool_input": {"command": 'grep -n "edit-lint.py approve" README.md'}})]:
+                         ("git commit -am", {"tool_name": "Bash", "tool_input": {"command": 'git commit -am "approvals: ~/.claude/edit-lint/approvals.json"'}}),
+                         ("git commit -qm", {"tool_name": "Bash", "tool_input": {"command": "git commit -qm 'see edit-lint.py approve'"}}),
+                         ("--body=", {"tool_name": "Bash", "tool_input": {"command": 'gh pr edit 1 --body="run edit-lint.py approve <repo>"'}})]:
             expect(f"pre-tool allows: {name}", pre_tool(ev), "")
         r = hook_run("pre-tool", json.dumps({"tool_name": "Write", "tool_input": {"file_path": st + "/x"}}).encode())
         got = json.loads(r.stdout or b"{}").get("hookSpecificOutput", {})
