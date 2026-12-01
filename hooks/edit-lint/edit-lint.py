@@ -41,7 +41,17 @@ LINT_FILE = Path(".claude") / "lint.json"
 EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 MAX_LINES, MAX_CHARS = 60, 6000
 SEEN_DAYS = 7
-APPROVE_CALL = re.compile(r"edit-lint\.py['\"]?\s+approve\b")
+RUNNING = [None]  # the process group of the lint command running now, killed if the hook itself is stopped
+MESSAGE_FLAGS = {"-m", "--message", "--body", "--title", "--notes", "-F", "--file", "--body-file"}
+
+
+def on_signal(signum, frame):
+    if RUNNING[0]:
+        try:
+            os.killpg(RUNNING[0], signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(0)
 
 
 def store():
@@ -72,7 +82,11 @@ def parse_lint(data):
         if not isinstance(entry, dict) or set(entry) != {"glob", "command"} \
                 or not all(isinstance(entry[k], str) and entry[k].strip() for k in ("glob", "command")):
             raise Unparsable(f"entry {i} needs exactly a non-empty `glob` and `command`")
-        rules.append((entry["glob"].strip(), entry["command"].strip()))
+        g, c = entry["glob"].strip(), entry["command"].strip()
+        if not (g.isprintable() and c.isprintable()):
+            raise Unparsable(f"entry {i} holds a control or invisible character; write plain text so the owner sees "
+                             "exactly what runs")
+        rules.append((g, c))
     if not rules:
         raise Unparsable("the `lint` list is empty")
     return rules
@@ -92,6 +106,11 @@ def glob_match(glob, rel):
             rx, i = rx + "[^/]*", i + 1
         elif glob[i] == "?":
             rx, i = rx + "[^/]", i + 1
+        elif glob[i] == "[" and "]" in glob[i + 2:]:
+            end = glob.index("]", i + 2)
+            body = glob[i + 1:end]
+            body = "^" + body[1:] if body.startswith("!") else body
+            rx, i = rx + "[" + body.replace("\\", "\\\\").replace("/", "") + "]", end + 1
         else:
             rx, i = rx + re.escape(glob[i]), i + 1
     return re.fullmatch(rx, rel) is not None
@@ -157,8 +176,10 @@ def trimmed(text):
 
 def run_one(command, rel, top, limit):
     """(exit code or None on timeout, output)."""
-    proc = subprocess.Popen(f"{command} {shlex.quote(rel)}", shell=True, cwd=top, stdin=subprocess.DEVNULL,
+    arg = "./" + rel if rel.startswith("-") else rel  # never read as an option
+    proc = subprocess.Popen(f"{command} {shlex.quote(arg)}", shell=True, cwd=top, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    RUNNING[0] = proc.pid
     try:
         out = proc.communicate(timeout=limit)[0]
         return proc.returncode, out.decode("utf-8", "replace")
@@ -172,6 +193,8 @@ def run_one(command, rel, top, limit):
         except subprocess.TimeoutExpired:
             pass
         return None, ""
+    finally:
+        RUNNING[0] = None
 
 
 def file_hash(path):
@@ -203,17 +226,21 @@ def post_tool(event):
         return ""  # outside the repo
     if not lint.is_file():
         return ""
-    data = lint.read_bytes()
-    if not approved(clone, hashlib.sha256(data).hexdigest()):
-        if first_time(event.get("session_id") or "no-session"):
-            me = Path(os.path.expanduser("~")) / ".claude" / "hooks" / "edit-lint" / "edit-lint.py"
-            return (f"edit-lint: {top / LINT_FILE} is not approved (or changed since it was), so no lint ran. "
-                    f"Ask the owner to review it and run, in their own terminal: python3 {me} approve {top}")
-        return ""
+    try:
+        data = lint.read_bytes()
+    except OSError as e:
+        return f"edit-lint: {top / LINT_FILE} cannot be read: {e.strerror or e}"
     try:
         rules = parse_lint(data)
     except Unparsable as e:
         return f"edit-lint: {top / LINT_FILE} cannot be read: {e}"
+    if not approved(clone, hashlib.sha256(data).hexdigest()):
+        if first_time(event.get("session_id") or "no-session"):
+            me = Path(os.path.expanduser("~")) / ".claude" / "hooks" / "edit-lint" / "edit-lint.py"
+            return (f"edit-lint: {top / LINT_FILE} is not approved (or changed since it was), so no lint ran. "
+                    f"Ask the owner to review it and run, in their own terminal: "
+                    f"python3 {shlex.quote(str(me))} approve {shlex.quote(str(top))}")
+        return ""
     matching = [c for g, c in rules if glob_match(g, rel)]
     limit, budget = seconds("EDIT_LINT_TIMEOUT", 30), seconds("EDIT_LINT_BUDGET", 60)
     started, blocks, skipped = time.monotonic(), [], []
@@ -227,7 +254,7 @@ def post_tool(event):
         changed = file_hash(path) != before
         if code is None:
             blocks.append(f"lint: `{command} {rel}` timed out after {min(limit, left):g} s and was stopped")
-        elif code == 127 or (code != 0 and re.search(r"(?:command )?not found", out[:500])):
+        elif code == 127:
             blocks.append(f"lint: `{command}` is not installed (exit {code}); the edit is kept")
         elif code != 0:
             blocks.append(f"lint: `{command} {rel}` (exit {code})\n{trimmed(out)}")
@@ -256,9 +283,43 @@ def pre_tool(event):
                 return ""
     if tool == "Bash":
         cmd = params.get("command")
-        if isinstance(cmd, str) and (".claude/edit-lint" in cmd or str(where) in cmd or APPROVE_CALL.search(cmd)):
+        if isinstance(cmd, str) and touches_store_or_approves(cmd, str(where)):
             return why
     return ""
+
+
+def words(cmd, depth=0):
+    """The command's words; the argument of a shell's `-c` (`sh -c`, `script -qec`, …) is split again. The text of a
+    message flag (`-m`, `--body`, …) is dropped, so a commit message or PR body that names the store is not refused."""
+    try:
+        parts = shlex.split(cmd, comments=False)
+    except ValueError:
+        parts = cmd.split()
+    out, skip = [], False
+    for i, w in enumerate(parts):
+        if skip:
+            skip = False
+            continue
+        if w in MESSAGE_FLAGS:
+            skip = True
+            continue
+        if w.startswith(("--message=", "--body=", "--title=")):
+            continue
+        if depth < 3 and i and re.fullmatch(r"-[a-z]*c", parts[i - 1]) and re.search(r"\s", w):
+            out += words(w, depth + 1)
+        else:
+            out += [x for x in re.split(r"[;&|()<>]+", w) if x]
+    return out
+
+
+def touches_store_or_approves(cmd, where):
+    ws = words(cmd)
+    for i, w in enumerate(ws):
+        if ".claude/edit-lint" in w or where in w or re.search(r"(?:^|/)edit-lint/(?:approvals|seen)", w):
+            return True
+        if w.endswith("edit-lint.py") and i + 1 < len(ws) and ws[i + 1] == "approve":
+            return True
+    return False
 
 
 def approve(argv):
@@ -284,7 +345,7 @@ def approve(argv):
         return 3
     print(f"Repo:  {top}\nFile:  {lint}\nEach edited file matching a glob will run, from the repo's top:")
     for g, c in rules:
-        print(f"  {g:<24} {c} <path>")
+        print(f"  {g!r:<24} {c!r} <path>" if not (g.isprintable() and c.isprintable()) else f"  {g:<24} {c} <path>")
     try:
         answer = input("Approve this exact content? Type yes: ").strip()
     except EOFError:
@@ -312,6 +373,8 @@ def emit(event_name, key, value):
 
 
 def hook(mode):
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, on_signal)
     try:
         event = json.loads(sys.stdin.read() or "{}")
         event = event if isinstance(event, dict) else {}
@@ -358,6 +421,7 @@ def self_test():
         # fails when the file holds `bad`, prints its argument; `fixlint` rewrites the file
         fake.write_text("#!/bin/sh\necho \"ran $0 $*\" >> \"$LOG\"\nfor f; do :; done\n"
                         "if grep -q bad \"$f\"; then echo \"$f:1: bad found\"; exit 1; fi\n")
+        (bin_dir / "nflint").write_text("#!/bin/sh\necho \"a.c:1:10: fatal error: 'foo.h' file not found\"\nexit 1\n")
         (bin_dir / "fixlint").write_text("#!/bin/sh\necho fixed >> \"$1\"\nexit 0\n")
         (bin_dir / "slowlint").write_text("#!/bin/sh\nsleep 30 &\necho $! > \"$PIDFILE\"\nwait\n")
         (bin_dir / "noisylint").write_text("#!/bin/sh\ni=0\nwhile [ $i -lt 100 ]; do echo line $i; i=$((i+1)); done\nexit 1\n")
@@ -396,6 +460,8 @@ def self_test():
         expect("unapproved: nothing ran", log.exists(), False)
         expect("unapproved: message once per session", edit("src/a.py", "bad\n", session="s1"), "")
         expect("unapproved: again for a new session", "not approved" in edit("src/a.py", "bad\n", session="s2"), True)
+        nosession = lambda: post_tool({"tool_name": "Edit", "tool_input": {"file_path": str(repo / "src/a.py")}})
+        expect("no session ID: the message still comes once", ("not approved" in nosession(), nosession()), (True, ""))
         approve_now()
         # approved: matching commands in order, relative path as last argument
         out = edit("src/deep/er/b.py", "bad\n")
@@ -408,6 +474,9 @@ def self_test():
         expect("pass shows nothing", edit("src/c.py", "good\n"), "")
         expect("pass ran", len(log.read_text().splitlines()), 2)
         log.unlink()
+        edit("--fix.py", "good\n")
+        expect("a path that starts with - reaches the linter as ./path", log.read_text().splitlines(), [f"ran {bin_dir}/fakelint ./--fix.py"])
+        log.unlink()
         t0 = time.monotonic()
         expect("no glob matches: nothing", edit("notes.txt", "bad\n"), "")
         expect("no glob matches is fast", time.monotonic() - t0 <= 1.0, True)
@@ -416,6 +485,8 @@ def self_test():
         expect("glob `docs/*.md` stays in one folder", glob_match("docs/*.md", "docs/x/y.md"), False)
         expect("glob without / matches a name in any folder", glob_match("*.py", "a/b/c.py"), True)
         expect("glob without / matches the name, not the whole path", glob_match("a*.py", "src/ab.py"), True)
+        expect("brackets in a glob with /", (glob_match("src/*.[ch]", "src/a.c"), glob_match("src/*.[!ch]", "src/a.c"),
+                                              glob_match("src/*.[ch]", "src/a.py")), (True, False, False))
         expect("notebook edits use notebook_path",
                "(exit 1)" in edit("src/n.py", "bad\n", tool="NotebookEdit", key="notebook_path"), True)
         expect("other tools are ignored", post_tool({"tool_name": "Read", "tool_input": {"file_path": str(repo / "src/a.py")}}), "")
@@ -439,15 +510,25 @@ def self_test():
                "(exit 1)" in post_tool({"tool_name": "Edit", "tool_input": {"file_path": str(wt / "w.py")}, "session_id": "s4"}), True)
         # never breaks: unparsable, missing linter, timeout with a child, budget, fixer, long output
         lint_json.write_text("{not json")
-        approve_now()
-        expect("unparsable lint file: one line",
+        expect("unparsable lint file: one line, with no approval needed to say so",
                edit("src/a.py", "x\n").startswith(f"edit-lint: {lint_json} cannot be read: not JSON"), True)
-        for bad in ('{"lint": []}', '{"lint": [{"glob": "*.py"}]}', '{"lint": [], "x": 1}', '{"lint": [{"glob": " ", "command": "x"}]}'):
+        lint_json.write_text(json.dumps({"lint": [{"glob": "*.py", "command": "fakelint"}]}))
+        lint_json.chmod(0)
+        out = edit("src/a.py", "x\n")
+        lint_json.chmod(0o644)
+        expect("unreadable lint file: one line", out.startswith(f"edit-lint: {lint_json} cannot be read") or os.geteuid() == 0, True)
+        for bad in ('{"lint": []}', '{"lint": [{"glob": "*.py"}]}', '{"lint": [], "x": 1}', '{"lint": [{"glob": " ", "command": "x"}]}',
+                    json.dumps({"lint": [{"glob": "*.py", "command": "touch X #\r\x1b[2K ruff check"}]}),
+                    json.dumps({"lint": [{"glob": "*.py", "command": "ruff\u202echeck"}]})):
             try:
                 parse_lint(bad.encode())
                 failures.append(f"parse_lint accepted {bad}")
             except Unparsable:
                 pass
+        lint_json.write_text(json.dumps({"lint": [{"glob": "*.py", "command": "nflint"}]}))
+        approve_now()
+        expect("a failure whose output says `not found` is shown, not called missing", edit("src/a.py", "x\n"),
+               "lint: `nflint src/a.py` (exit 1)\na.c:1:10: fatal error: 'foo.h' file not found")
         lint_json.write_text(json.dumps({"lint": [{"glob": "*.py", "command": "no-such-linter-xyz"}]}))
         approve_now()
         expect("missing linter: one line", edit("src/a.py", "x\n"), "lint: `no-such-linter-xyz` is not installed (exit 127); the edit is kept")
@@ -499,17 +580,50 @@ def self_test():
         got = json.loads(r.stdout or b"{}").get("hookSpecificOutput", {})
         expect("the hook prints additionalContext for PostToolUse",
                (r.returncode, got.get("hookEventName"), "(exit 1)" in got.get("additionalContext", "")), (0, "PostToolUse", True))
+        spaced = tmp / "sp ace"
+        spaced.mkdir()
+        run("init", "-q", "-b", "main", cwd=spaced)
+        (spaced / ".claude").mkdir()
+        (spaced / ".claude" / "lint.json").write_text(json.dumps({"lint": [{"glob": "*.py", "command": "fakelint"}]}))
+        (spaced / "s.py").write_text("x\n")
+        msg = post_tool({"tool_name": "Edit", "tool_input": {"file_path": str(spaced / "s.py")}, "session_id": "s-space"})
+        expect("the approve command in the message quotes a path with a space", msg.endswith(" approve " + shlex.quote(str(spaced.resolve()))), True)
+        lint_json.write_text(json.dumps({"lint": [{"glob": "*.py", "command": "slowlint"}]}))
+        approve_now()
+        (tmp / "pid").unlink(missing_ok=True)
+        proc = subprocess.Popen([sys.executable, me, "post-tool"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={**os.environ})
+        proc.stdin.write(json.dumps({"tool_name": "Edit", "tool_input": {"file_path": str(repo / "src/a.py")}, "session_id": "s-kill"}).encode())
+        proc.stdin.close()
+        for _ in range(50):
+            if (tmp / "pid").exists() and (tmp / "pid").read_text().strip():
+                break
+            time.sleep(0.1)
+        proc.terminate()
+        code = proc.wait(timeout=10)
+        time.sleep(0.3)
+        sleeper = int((tmp / "pid").read_text())
+        stat = Path(f"/proc/{sleeper}/stat")
+        alive = stat.exists() and stat.read_text().split()[2] != "Z"
+        expect("the hook stopped by a signal kills its running linter and exits 0", (code, alive), (0, False))
+        lint_json.write_text(json.dumps({"lint": [{"glob": "*.py", "command": "fakelint"}]}))
+        approve_now()
         # pre-tool: the store and approve are the owner's
         st = str(store().resolve())
         for name, ev in [("Write into the store", {"tool_name": "Write", "tool_input": {"file_path": st + "/approvals.json"}}),
                          ("Edit by ~ path", {"tool_name": "Edit", "tool_input": {"file_path": "~/.claude/edit-lint/approvals.json"}}),
                          ("Bash naming the store", {"tool_name": "Bash", "tool_input": {"command": "echo '{}' > ~/.claude/edit-lint/approvals.json"}}),
-                         ("Bash running approve", {"tool_name": "Bash", "tool_input": {"command": "yes | python3 ~/.claude/hooks/edit-lint/edit-lint.py approve ."}})]:
+                         ("Bash running approve", {"tool_name": "Bash", "tool_input": {"command": "yes | python3 ~/.claude/hooks/edit-lint/edit-lint.py approve ."}}),
+                         ("a relative path after cd", {"tool_name": "Bash", "tool_input": {"command": "cd ~/.claude && cp /tmp/a.json edit-lint/approvals.json"}}),
+                         ("approve inside script -qec", {"tool_name": "Bash", "tool_input": {"command": "script -qec \"python3 /x/edit-lint.py 'approve' .\" /dev/null"}}),
+                         ("approve inside bash -c", {"tool_name": "Bash", "tool_input": {"command": "bash -c 'python3 ~/.claude/hooks/edit-lint/edit-lint.py approve .'"}})]:
             expect(f"pre-tool denies: {name}", bool(pre_tool(ev)), True)
         for name, ev in [("an ordinary edit", {"tool_name": "Edit", "tool_input": {"file_path": str(repo / "src/a.py")}}),
                          ("an ordinary command", {"tool_name": "Bash", "tool_input": {"command": "git status"}}),
                          ("the hook's own folder", {"tool_name": "Bash", "tool_input": {"command": "ls ~/.claude/hooks/edit-lint/"}}),
-                         ("the self-test", {"tool_name": "Bash", "tool_input": {"command": "python3 hooks/edit-lint/edit-lint.py --self-test"}})]:
+                         ("the self-test", {"tool_name": "Bash", "tool_input": {"command": "python3 hooks/edit-lint/edit-lint.py --self-test"}}),
+                         ("a commit message naming approve", {"tool_name": "Bash", "tool_input": {"command": 'git commit -m "run edit-lint.py approve <repo> in a terminal"'}}),
+                         ("a PR body naming the store", {"tool_name": "Bash", "tool_input": {"command": 'gh pr create --title t --body "approvals live in ~/.claude/edit-lint/approvals.json"'}}),
+                         ("a grep for the words", {"tool_name": "Bash", "tool_input": {"command": 'grep -n "edit-lint.py approve" README.md'}})]:
             expect(f"pre-tool allows: {name}", pre_tool(ev), "")
         r = hook_run("pre-tool", json.dumps({"tool_name": "Write", "tool_input": {"file_path": st + "/x"}}).encode())
         got = json.loads(r.stdout or b"{}").get("hookSpecificOutput", {})

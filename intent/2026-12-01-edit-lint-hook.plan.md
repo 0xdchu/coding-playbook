@@ -35,6 +35,14 @@ owner terminal: python3 ~/.claude/hooks/edit-lint/edit-lint.py approve [<repo>]
 - **Output to the agent**: PostToolUse JSON with `hookSpecificOutput.additionalContext`. Per failing command: `lint: <command> <path> (exit n)` and then its output, cut to 60 lines and 6,000 characters, with `… <k> more lines cut`. The hook always exits 0; any exception becomes one line, `edit-lint: <error>`.
 - **Approvals**: `~/.claude/edit-lint/approvals.json`, `{"<common git dir>": ["<sha256>", …]}`. Writes are atomic (temporary file, then rename). Session notes go in `~/.claude/edit-lint/seen/<session_id>`, pruned after 7 days.
 - **Owner-only approval** (intent Outcome 3), best effort like the owner-token guard: `approve` refuses unless stdin and stdout are a terminal and `yes` is typed. An agent's Bash tool has no terminal. The PreToolUse mode denies an agent tool call that writes under `~/.claude/edit-lint/` (Edit, Write, MultiEdit or NotebookEdit by path; Bash by the path text) or runs `edit-lint.py approve`. Limits, documented: a script file or encoded words are not seen, as with the owner-token guard.
+- Review round 1 (hard-reviewer FAIL) changed these:
+  - The lint file must be printable text, and it is parsed before the approval check.
+  - Only exit 127 counts as "not installed".
+  - Pre-tool works on shell words: a shell's `-c` argument is split again, and message-flag text is skipped.
+  - A path starting with `-` is passed as `./…`.
+  - `[…]` classes work in globs that contain `/`.
+  - A signal to the hook kills the running linter group.
+  - The approval message quotes its paths.
 - **Fast path** (≤ 1 s): when there is no `.claude/lint.json` at the top, the hook exits after one `git rev-parse` and one stat.
 - **Installer**: copy to `~/.claude/hooks/edit-lint/edit-lint.py`. With `--settings`, register two entries:
   - `PostToolUse` (matcher `Edit|Write|MultiEdit|NotebookEdit`, timeout 90): `python3 "$HOME/.claude/hooks/edit-lint/edit-lint.py" post-tool || true`
@@ -103,4 +111,16 @@ Design notes:
 7. PASS, live: a headless Claude Code session (`claude -p`, Haiku 5.5) on a scratch repo, with only this hook in its settings and an approval in a scratch HOME:
    - Writing `a.txt` with `bad` gave the agent: "lint: `…/livelint a.txt` (exit 1) a.txt:1: found the word bad (LIVE-LINT)".
    - Writing `b.txt` with `good` gave "no hook message".
+   Round 1 added these cases:
+   - A lint file with `\r`, an escape character or a bidi override is refused, and `approve` with it exits 2.
+   - A failure whose output says "file not found" shows its output.
+   - Unparsable and unreadable lint files give their line with no approval needed.
+   - An edit with no session ID gets the message once.
+   - `--fix.py` reaches the linter as `./--fix.py`.
+   - `src/*.[ch]` and `[!…]` match.
+   - The message quotes a repo path with a space.
+   - A SIGTERM to the hook kills its running linter, and the hook exits 0.
+   - pre-tool denies `cd ~/.claude && cp … edit-lint/approvals.json`, `script -qec "… edit-lint.py 'approve' ."` and `bash -c '… approve .'`. It allows a commit message and a PR body that name them, and a grep for the words.
+
+   11 more mutants, one per fix, are all caught.
 8. PASS, `sdlc-check.py map .`: 0 gaps. The Architecture view gained an `edit_lint` node (Guards) with the edge `claude_code → edit_lint` (PostToolUse), and the moved install and check citations were re-pointed.
