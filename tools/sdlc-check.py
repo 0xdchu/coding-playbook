@@ -29,13 +29,19 @@ exist. An intent without `## Coverage` (written before this) is reported and pas
 
 `converge` compares a plan with its branch: the paths changed since the merge base with `--base` (default
 `origin/main`, else `main`), the working tree and untracked files included. It also reports `floor:` notes when the
-diff or an untracked file adds a linter or type-checker suppression (`noqa`, `type: ignore`, `@ts-ignore`,
-`@ts-expect-error`, `eslint-disable`), adds a test skip, deletes a test file, or removes more `assert` lines than it
-adds, so the reviewer sees every bar-lowering change. Each gap is one line:
+diff or an untracked file adds a linter or type-checker suppression (the kinds in `SUPPRESSION_KINDS`: `noqa`,
+`type-ignore`, `pylint`, `no-cover`, `ts-ignore`, `eslint-disable`, `nolint`, `allow`), adds a test skip, deletes a
+test file, or removes more `assert` lines than it adds, so the reviewer sees every bar-lowering change. Markdown files
+and the plan's own files are not scanned. Each gap is one line:
   - a changed path that no task allows (agent-guard's own rule: inside `allow`, outside `forbid`), other than the
     plan and its intent;
   - a task, not marked `not needed`, whose `allow` matches no changed path;
-  - a Proof item with no Result item, or a Result item that does not begin with PASS, FAIL or `not run: <reason>`.
+  - a Proof item with no Result item, or a Result item that does not begin with PASS, FAIL or `not run: <reason>`;
+  - (CPB-18) a file where one kind of suppression was added more often than removed (a move within the file nets to
+    0; each line of an untracked file is added; a renamed file is a new file, so its suppressions count as added), unless a live task approves it with a bullet
+    `- suppress: `<glob>` … <kind> …` whose glob matches the file, whose kinds include that kind, and whose own task
+    contract covers the file; an approved one is the note `suppression approved: …`. Skips, deleted tests and removed
+    assertions stay notes.
 A plan with no `## Tasks` section has nothing to compare: it is reported and passes, so older plans stay valid.
 With `--checks`, and only once nothing else is missing, it also runs each distinct `check:` command of the tasks that
 are needed, through the shell at the work tree's top, in the plan's order (`SDLC_CHECK_TIMEOUT` seconds each, default
@@ -88,7 +94,30 @@ ROOT = Path(__file__).resolve().parent.parent
 HEADING = re.compile(r"^### (T\d+) \((builder|main)(, parallel)?\) (\S.*)$")
 TICKED = re.compile(r"`([^`]+)`")
 RESULT = re.compile(r"^(PASS|FAIL|not run: \S)")
-SUPPRESSION = re.compile(r"(?:#\s*(?:noqa|type:\s*ignore)\b|//\s*@ts-(?:ignore|expect-error)\b|(?:/\*|//)\s*eslint-disable\b)")
+# (kind, pattern): a line can match several kinds, and each is counted (CPB-18)
+SUPPRESSION_KINDS = [
+    ("noqa", re.compile(r"#\s*(?:(?:ruff|flake8):\s*)?noqa\b", re.I)),
+    ("type-ignore", re.compile(r"#\s*(?:type|pyright):\s*ignore\b")),
+    ("pylint", re.compile(r"#\s*pylint:\s*disable\b")),
+    ("no-cover", re.compile(r"#\s*pragma[:\s]?\s*no\s*cover\b", re.I)),
+    ("ts-ignore", re.compile(r"(?://|/\*|\*)\s*@ts-(?:ignore|expect-error|nocheck)\b")),
+    # also -next-line and -line, and a block comment's later line (` * eslint-disable`, `eslint-disable` alone)
+    ("eslint-disable", re.compile(r"(?:/\*|//|^\s*\*?)\s*eslint-disable\b")),
+    ("nolint", re.compile(r"//\s*nolint\b")),
+    ("allow", re.compile(r"#!?\[allow\(")),
+]
+KINDS = [k for k, _ in SUPPRESSION_KINDS]
+
+
+def suppressions(line):
+    """[(kind, matched text)] for each kind of suppression on a line."""
+    found = []
+    for kind, pattern in SUPPRESSION_KINDS:
+        m = pattern.search(line)
+        if m:
+            found.append((kind, m[0].strip()))
+    return found
+HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 TEST_SKIP = re.compile(r"(?:@(?:unittest\.|pytest\.mark\.)?skip(?:If|Unless|if)?\b|\b(?:it|test|describe)\.skip\s*\(|\bpytest\.skip\s*\()")
 ASSERT_LINE = re.compile(r"^\s*(?:assert\b|self\.assert\w+\s*\(|expect\s*\()")
 TEST_FILE = re.compile(r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go)|[^/]+\.(?:test|spec)\.[jt]sx?)$")
@@ -132,8 +161,9 @@ def ticked_only(value, what):
 
 
 def parse_tasks(text):
-    """The plan's tasks as dicts (id, who, parallel, title, allow, forbid, checks, not_needed), or None without a
-    `## Tasks` section. A line the format does not know is refused, never skipped."""
+    """The plan's tasks as dicts (id, who, parallel, title, allow, forbid, checks, not_needed, suppress), or None
+    without a `## Tasks` section. A line the format does not know is refused, never skipped. `suppress` is a list of
+    (globs, kinds), one per `- suppress:` bullet."""
     lines = section(text, "Tasks")
     if lines is None:
         return None
@@ -146,16 +176,25 @@ def parse_tasks(text):
             if not m:
                 raise Malformed(f"task heading not in the form `### T<n> (builder|main[, parallel]) <title>`: {line!r}")
             task = {"id": m[1], "who": m[2], "parallel": bool(m[3]), "title": m[4].strip(), "allow": [],
-                    "forbid": [], "checks": [], "not_needed": None}
+                    "forbid": [], "checks": [], "not_needed": None, "suppress": []}
             tasks.append(task)
             continue
         if task is None:
             continue  # prose before the first task
-        m = re.match(r"^- (allow|forbid|check|not needed): (.*\S)\s*$", line)
+        m = re.match(r"^- (allow|forbid|check|not needed|suppress): (.*\S)\s*$", line)
         if not m:
             raise Malformed(f"{task['id']}: a line the format does not know: {line!r}")
         key, value = m[1], m[2]
-        if key in ("allow", "forbid"):
+        if key == "suppress":
+            s = re.fullmatch(r"((?:`[^`]+`\s*)+)(\S.*)", value)
+            if not s:
+                raise Malformed(f"{task['id']}: `suppress` takes globs in backticks, then kinds: {value!r}")
+            kinds = s[2].split()
+            bad = [k for k in kinds if k not in KINDS]
+            if bad:
+                raise Malformed(f"{task['id']}: unknown suppression kind {', '.join(bad)} (known: {', '.join(KINDS)})")
+            task["suppress"].append((ticked_only(s[1].strip(), f"{task['id']} suppress"), kinds))
+        elif key in ("allow", "forbid"):
             task[key] += ticked_only(value, f"{task['id']} {key}")
         elif key == "check":
             c = re.fullmatch(r"`(.+)`", value)
@@ -654,10 +693,20 @@ def guard():
 
 
 def git(top, *args):
-    out = subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True)
+    # bytes, decoded here: text mode would turn a lone CR into a line break (CPB-18)
+    out = subprocess.run(["git", "-C", str(top), *args], capture_output=True)
     if out.returncode != 0:
-        raise Malformed(f"git {' '.join(args)}: {out.stderr.strip()}")
-    return out.stdout
+        raise Malformed(f"git {' '.join(args)}: {out.stderr.decode('utf-8', 'replace').strip()}")
+    return out.stdout.decode("utf-8", "replace")
+
+
+def git_paths(top, *args):
+    """Paths from a `-z` git listing: raw, never C-quoted, whatever characters they hold."""
+    out = subprocess.run(["git", "-C", str(top), *args, "-z"], capture_output=True)
+    if out.returncode != 0:
+        raise Malformed(f"git {' '.join(args)}: {out.stderr.decode('utf-8', 'replace').strip()}")
+    # a name that is not UTF-8 keeps its bytes (surrogateescape), so it can be passed back to git and opened
+    return {p for p in os.fsdecode(out.stdout).split("\0") if p}
 
 
 def changed_paths(top, base):
@@ -669,54 +718,77 @@ def changed_paths(top, base):
             raise Malformed("no origin/main or main to compare with; pass --base")
         base = refs[0]
     mb = git(top, "merge-base", base, "HEAD").strip()
-    paths = set(git(top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", mb).splitlines())
-    paths |= set(git(top, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard").splitlines())
-    return base, sorted(p for p in paths if p)
+    paths = git_paths(top, "diff", "--no-color", "--no-ext-diff", "--name-only", "--no-renames", mb)
+    paths |= git_paths(top, "ls-files", "--others", "--exclude-standard")
+    return base, sorted(paths)
 
 
 def floor_notes(top, base, paths, own):
-    """Floor notes for the reviewer: added suppressions, added test skips, deleted test files, and net removed assertions."""
-    notes, added_asserts, removed_asserts = [], {}, {}
+    """(notes, net): floor notes for the reviewer (added suppressions, added test skips, deleted test files, and net
+    removed assertions), and net[(path, kind)] = [added minus removed, first added text] for each suppression kind."""
+    notes, added_asserts, removed_asserts, net = [], {}, {}, {}
+
+    def count(path, line, step):
+        for kind, text in suppressions(line):
+            entry = net.setdefault((path, kind), [0, None])
+            entry[0] += step
+            if step > 0:
+                entry[1] = entry[1] or text
+                notes.append(f"floor: {path}: added suppression `{text}`")
     mb = git(top, "merge-base", base, "HEAD").strip()
-    untracked = sorted(p for p in set(git(top, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard").splitlines()) if p)
+    untracked = sorted(git_paths(top, "ls-files", "--others", "--exclude-standard"))
     for p in paths:
         if p in own:
             continue
         if TEST_FILE.search(p) and not (top / p).exists():
             notes.append(f"floor: {p}: test file deleted")
-    diff = git(top, "-c", "core.quotePath=false", "diff", "--no-renames", "--unified=0", mb)
-    cur = None
-    for raw in diff.splitlines():
-        if raw.startswith("+++ b/"):
-            cur = raw[6:]
-        elif raw.startswith("+++ /dev/null"):
-            pass
-        elif raw.startswith("--- a/"):
-            cur = raw[6:]
-        elif cur and cur not in own and not cur.endswith(".md"):
-            if raw.startswith("+") and not raw.startswith("+++"):
-                line = raw[1:]
-                if "floor:" not in line:
-                    m = SUPPRESSION.search(line)
-                    if m:
-                        notes.append(f"floor: {cur}: added suppression `{m[0].strip()}`")
-                    m = TEST_SKIP.search(line)
-                    if m:
-                        notes.append(f"floor: {cur}: added test skip `{m[0].strip()}`")
-                if ASSERT_LINE.search(line):
-                    added_asserts[cur] = added_asserts.get(cur, 0) + 1
-            elif raw.startswith("-") and not raw.startswith("---"):
-                if ASSERT_LINE.search(raw[1:]):
-                    removed_asserts[cur] = removed_asserts.get(cur, 0) + 1
+    for p in paths:
+        if p in own or p.endswith(".md") or p in untracked:
+            continue
+        # one file at a time, the pathspec literal, colour, external diff, textconv, binary detection and blank-empty
+        # context (`diff.suppressBlankEmpty`) off, and hunk
+        # lines taken by the hunk header's counts: no header-shaped content line, user diff setting, attribute or odd
+        # path name can hide a line or move it to the wrong file (CPB-18)
+        diff = git(top, "--literal-pathspecs", "-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
+                   "--text", "--unified=0", mb, "--", p)
+        old_left = new_left = 0
+        for raw in diff.split("\n"):
+            if old_left or new_left:
+                if raw.startswith("-") and old_left:
+                    old_left -= 1
+                    count(p, raw[1:], -1)
+                    if ASSERT_LINE.search(raw[1:]):
+                        removed_asserts[p] = removed_asserts.get(p, 0) + 1
+                elif raw.startswith("+") and new_left:
+                    new_left -= 1
+                    line = raw[1:]
+                    count(p, line, 1)
+                    if "floor:" not in line:
+                        m = TEST_SKIP.search(line)
+                        if m:
+                            notes.append(f"floor: {p}: added test skip `{m[0].strip()}`")
+                    if ASSERT_LINE.search(line):
+                        added_asserts[p] = added_asserts.get(p, 0) + 1
+                elif raw.startswith(" "):
+                    old_left, new_left = max(0, old_left - 1), max(0, new_left - 1)
+                # "\ No newline at end of file" takes no count
+                continue
+            h = HUNK.match(raw)
+            if h:
+                old_left = 1 if h[2] is None else int(h[2])
+                new_left = 1 if h[4] is None else int(h[4])
     for p in untracked:
         if p in own or p.endswith(".md") or not (top / p).is_file():
             continue
-        for line in (top / p).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            content = (top / p).read_bytes().decode("utf-8", "replace")
+        except OSError as e:
+            notes.append(f"floor: {p}: not read ({e.strerror or e})")
+            continue
+        for line in content.split("\n"):
+            count(p, line, 1)
             if "floor:" in line:
                 continue
-            m = SUPPRESSION.search(line)
-            if m:
-                notes.append(f"floor: {p}: added suppression `{m[0].strip()}`")
             m = TEST_SKIP.search(line)
             if m:
                 notes.append(f"floor: {p}: added test skip `{m[0].strip()}`")
@@ -726,7 +798,22 @@ def floor_notes(top, base, paths, own):
         rem, add = removed_asserts[p], added_asserts.get(p, 0)
         if rem > add:
             notes.append(f"floor: {p}: removed {rem - add} assertion(s) ({rem} removed, {add} added)")
-    return notes
+    return notes, {k: v for k, v in net.items() if v[0] > 0}
+
+
+def suppression_verdicts(net, live, in_contract):
+    """(notes, gaps): each net added suppression is approved by a live task's `suppress` bullet whose glob matches the
+    path and whose kinds include it, when that task's own contract also covers the path; otherwise a gap."""
+    notes, gaps = [], []
+    for (path, kind), (n, text) in sorted(net.items()):
+        by = next((t["id"] for t in live for globs, kinds in t["suppress"]
+                   if kind in kinds and in_contract(path, {"allow": globs, "forbid": []})
+                   and in_contract(path, {"allow": t["allow"], "forbid": t["forbid"]})), None)
+        if by:
+            notes.append(f"suppression approved: {path} {kind} by {by}")
+        else:
+            gaps.append(f"unapproved suppression: {path}: {kind} (+{n}): `{text}`")
+    return notes, gaps
 
 
 def run_checks(tasks, top):
@@ -782,7 +869,17 @@ def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
     text = plan_path.read_text(encoding="utf-8")
     tasks = parse_tasks(text)
     if tasks is None:
-        return [f"{plan_path.name}: no `## Tasks` section; nothing to compare"], []
+        notes = [f"{plan_path.name}: no `## Tasks` section; nothing to compare"]
+        try:  # the floor notes still help the reviewer; a repo with no base to compare with just has none
+            top = Path(git(plan_path.parent, "rev-parse", "--show-toplevel").strip()).resolve()
+            base, paths = changed_paths(top, base)
+            own = {plan_path.relative_to(top).as_posix()}
+            if plan_path.name.endswith(".plan.md"):
+                own.add(plan_path.relative_to(top).as_posix()[: -len(".plan.md")] + ".md")
+            notes += floor_notes(top, base, paths, own)[0]
+        except (Malformed, ValueError, OSError):
+            pass
+        return notes, []
     top = Path(git(plan_path.parent, "rev-parse", "--show-toplevel").strip()).resolve()
     base, paths = changed_paths(top, base)
     own = {plan_path.relative_to(top).as_posix()}
@@ -807,7 +904,11 @@ def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
             notes.append(f"{t['id']} not needed: {t['not_needed']}")
         elif not any(in_contract(p, contracts[t["id"]]) for p in paths):
             gaps.append(f"{t['id']} ({t['title']}) changed none of its files")
-    notes += floor_notes(top, base, paths, own)
+    more_notes, net = floor_notes(top, base, paths, own | {p for p in paths if flow_of_intent(p)})
+    notes += more_notes
+    more_notes, more_gaps = suppression_verdicts(net, live, in_contract)
+    notes += more_notes
+    gaps += more_gaps
     proof = numbered(section(text, "Proof"), "Proof")
     result = numbered(section(text, "Result"), "Result")
     if not proof:
@@ -868,7 +969,7 @@ def self_test():
     task = "### T1 (builder, parallel) Build a\n- allow: `src/**` `README.md`\n- forbid: `src/x.py`\n- check: `make test`\n"
     expect("parse", parse_tasks(f"## Tasks\n\n{task}\n## Steps\n"),
            [{"id": "T1", "who": "builder", "parallel": True, "title": "Build a", "allow": ["src/**", "README.md"],
-             "forbid": ["src/x.py"], "checks": ["make test"], "not_needed": None}])
+             "forbid": ["src/x.py"], "checks": ["make test"], "not_needed": None, "suppress": []}])
     expect("no tasks", parse_tasks("## Steps\n1. x\n"), None)
     expect("check keeps inner text", parse_tasks("## Tasks\n### T2 (main) M\n- allow: `a`\n- check: `sh -c 'x | y'`\n")[0]["checks"],
            ["sh -c 'x | y'"])
@@ -882,6 +983,13 @@ def self_test():
     refused("empty section", lambda: parse_tasks("## Tasks\nprose only\n"))
     refused("two sections", lambda: parse_tasks(f"## Tasks\n{task}## Tasks\n{task}"))
     refused("two commands in one check", lambda: parse_tasks("## Tasks\n### T1 (main) M\n- allow: `a`\n- check: `make test` `make lint`\n"))
+    expect("suppress bullets", parse_tasks("## Tasks\n### T1 (main) M\n- allow: `a`\n- suppress: `a/**` `b.py` noqa type-ignore\n"
+                                           "- suppress: `c.ts` ts-ignore\n- check: `x`\n")[0]["suppress"],
+           [(["a/**", "b.py"], ["noqa", "type-ignore"]), (["c.ts"], ["ts-ignore"])])
+    refused("suppress with no glob", lambda: parse_tasks("## Tasks\n### T1 (main) M\n- allow: `a`\n- suppress: noqa\n- check: `x`\n"))
+    refused("suppress with no kind", lambda: parse_tasks("## Tasks\n### T1 (main) M\n- allow: `a`\n- suppress: `a`\n- check: `x`\n"))
+    refused("suppress with an unknown kind",
+            lambda: parse_tasks("## Tasks\n### T1 (main) M\n- allow: `a`\n- suppress: `a` noqa whatever\n- check: `x`\n"))
     expect("Tasks heading that goes on", parse_tasks(f"## Tasks (dispatch)\n{task}")[0]["id"], "T1")
     refused("a proof number twice", lambda: numbered(["1. a", "1. b"], "Proof"))
 
@@ -1184,7 +1292,15 @@ def self_test():
         (repo / "src" / "untracked.ts").write_text("// @ts-" + "ignore\nit." + "skip('later', () => {})\n")
         plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
         f_notes, f_gaps = converge(plan, base="floor-base")
-        expect("floor notes do not create gaps", f_gaps, [])
+        expect("unapproved suppressions are gaps; skips, deleted tests and removed asserts are not", f_gaps,
+               ["unapproved suppression: src/test_mod.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/untracked.ts: ts-ignore (+1): `// @ts-" + "ignore`"])
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- suppress: `src/*.py` noqa\n"
+                        "- suppress: `src/*.ts` ts-ignore eslint-disable\n- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
+        f_notes, f_gaps = converge(plan, base="floor-base")
+        expect("approved suppressions do not create gaps", f_gaps, [])
+        expect("approved suppressions are notes", sorted(n for n in f_notes if n.startswith("suppression approved")),
+               ["suppression approved: src/test_mod.py noqa by T1", "suppression approved: src/untracked.ts ts-ignore by T1"])
         expect("floor notes catch deleted test, suppression, skip, and removed assertions",
                sorted(n for n in f_notes if n.startswith("floor: ")),
                ["floor: src/test_gone.py: removed 1 assertion(s) (1 removed, 0 added)",
@@ -1199,6 +1315,152 @@ def self_test():
         (repo / "src" / "test_mod.py").write_text("def test_one():\n    assert 1 == 1\n    assert 2 == 2\n    assert 3 == 3\n")
         expect("floor notes silent when assertions increase and test restored",
                [n for n in converge(plan, base="floor-base")[0] if n.startswith("floor: ")], [])
+        # CPB-18: every suppression kind, near-misses, moves, approval scope, old plans
+        S = {"noqa": ["x = 1  # " + "noqa", "x = 1  # " + "noqa: E501", "# " + "ruff: noqa", "x = 1  # " + "NOQA",
+                      "# " + "flake8: noqa"],
+             "type-ignore": ["x = f()  # " + "type: ignore[arg]", "x = f()  # " + "pyright: ignore"],
+             "pylint": ["# " + "pylint: disable=too-many-lines"],
+             "no-cover": ["if x:  # " + "pragma: no cover", "if x:  # " + "pragma no cover"],
+             "ts-ignore": ["// @ts-" + "ignore", "// @ts-" + "expect-error", "// @ts-" + "nocheck", "/* @ts-" + "ignore */",
+                           " * @ts-" + "ignore"],
+             "eslint-disable": ["// eslint-" + "disable-next-line no-console", "/* eslint-" + "disable */",
+                                "x(); // eslint-" + "disable-line", " * eslint-" + "disable no-console",
+                                "eslint-" + "disable no-alert"],
+             "nolint": ["x := f() //" + "nolint:errcheck"],
+             "allow": ["#[" + "allow(dead_code)]", "#![" + "allow(unused)]"]}
+        expect("every suppression kind has a case", sorted(S), sorted(KINDS))
+        for kind, lines in S.items():
+            for line in lines:
+                expect(f"kind {kind}: {line}", [k for k, _ in suppressions(line)], [kind])
+        for near in ["noqa_count = 1", 'msg = "type: ignored"', "allowance(x)", "// eslint-" + "disabled-thing",
+                     "# pragma: once"]:
+            expect(f"near-miss {near!r}", suppressions(near), [])
+        run("checkout", "-q", "--", ".")
+        run("clean", "-qfd", "src")
+        run("checkout", "-qb", "kinds-base", "floor-base")
+        (repo / "src" / "moved.py").write_text("b = 2  # " + "noqa\n1\n2\n3\n4\n")
+        (repo / "src" / "gone.py").write_text("c = 3  # " + "type: ignore\n")
+        (repo / "src" / "blank.py").write_text("a = 1\n\nb = 2\n" + "x\n" * 6 + "c = 3\n")
+        run("add", ".")
+        run("commit", "-qm", "kinds base")
+        run("checkout", "-qb", "kinds-work")
+        (repo / "src" / "moved.py").write_text("1\n2\n3\n4\nb = 2  # " + "noqa\n")
+        (repo / "src" / "gone.py").write_text("c = 3\n")
+        ext = {"noqa": "py", "type-ignore": "py", "pylint": "py", "no-cover": "py", "ts-ignore": "ts",
+               "eslint-disable": "js", "nolint": "go", "allow": "rs"}
+        for kind, lines in S.items():
+            (repo / "src" / f"tracked_{kind}.{ext[kind]}").write_text("\n".join(lines) + "\n")
+        # lines shaped like diff headers, a `floor:` word, a path with a space, tracked Markdown
+        (repo / "src" / "edge.js").write_text("++ b/README.md\nx(); // eslint-" + "disable-line\n++n; // eslint-" + "disable-line\n")
+        (repo / "src" / "edge.py").write_text("def f(floor: float = g()):  # " + "type: ignore\n")
+        (repo / "src" / "my mod.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "tracked.md").write_text("Never write `# " + "noqa`.\n")
+        # review round 2: a quoted path, a lone CR, a -diff attribute, a glob-shaped path, the intent's own flow
+        (repo / "src" / 'we"ird.py').write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "cr.py").write_bytes(b"x = 1\rimport os  # " + b"noqa\n")
+        (repo / "src" / ".gitattributes").write_text("nodiff.py -diff\n")
+        (repo / "src" / "nodiff.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "star*.py").write_text("a = 1\n")
+        (repo / "src" / "starfoo.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "blank.py").write_text("a = 10\n\nb = 20\n" + "x\n" * 6 + "c = 30\nd = 4  # " + "noqa\n")
+        try:  # macOS refuses a name that is not UTF-8: test it only where the file system takes one
+            (repo / "src" / os.fsdecode(b"caf\xe9.py")).write_text("x = 1  # " + "noqa\n")
+            raw_names = True
+        except OSError:
+            raw_names = False
+        (repo / "intent" / "x.main.flow.json").write_text('{"note": "# ' + 'noqa"}\n')
+        run("add", "src")
+        (repo / "src" / "back\\slash.py").write_text("x = 1  # " + "noqa\n")
+        if raw_names:
+            (repo / "src" / os.fsdecode(b"caf\xe9_u.py")).write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "cr_u.py").write_bytes(b"x = 1\rimport os  # " + b"noqa\n")
+        (repo / "src" / "edge_u.py").write_text("def f(floor: float = g()):  # " + "type: ignore\n")
+        for kind, lines in S.items():
+            (repo / "src" / f"untracked_{kind}.{ext[kind]}").write_text("\n".join(lines) + "\n")
+        (repo / "src" / "notes.md").write_text("Write `# " + "noqa` only with approval.\n")
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
+        k_gaps = converge(plan, base="kinds-base")[1]
+        want = sorted(f"unapproved suppression: src/{w}_{kind}.{ext[kind]}: {kind} (+{len(lines)}): `{suppressions(lines[0])[0][1]}`"
+                      for kind, lines in S.items() for w in ("tracked", "untracked"))
+        edge = ["unapproved suppression: src/edge.js: eslint-disable (+2): `// eslint-" + "disable`",
+                "unapproved suppression: src/edge.py: type-ignore (+1): `# " + "type: ignore`",
+                "unapproved suppression: src/my mod.py: noqa (+1): `# " + "noqa`",
+                'unapproved suppression: src/we"ird.py: noqa (+1): `# ' + 'noqa`',
+                "unapproved suppression: src/back\\slash.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/cr.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/cr_u.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/nodiff.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/starfoo.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/edge_u.py: type-ignore (+1): `# " + "type: ignore`",
+                "unapproved suppression: src/blank.py: noqa (+1): `# " + "noqa`"]
+        if raw_names:
+            edge += ["unapproved suppression: " + os.fsdecode(b"src/caf\xe9.py") + ": noqa (+1): `# " + "noqa`",
+                     "unapproved suppression: " + os.fsdecode(b"src/caf\xe9_u.py") + ": noqa (+1): `# " + "noqa`"]
+        want = sorted(want + edge)
+        expect("each kind is a gap, tracked and untracked, past header-shaped lines, a `floor:` word and a space in the "
+               "path; a move, a removal and Markdown are not", sorted(k_gaps), want)
+        lines_total = sum(len(v) for v in S.values())
+        expect("the kind cases add up", lines_total, 23)
+        run("config", "color.ui", "always")
+        run("config", "color.diff", "always")
+        run("config", "diff.interHunkContext", "1")
+        run("config", "diff.suppressBlankEmpty", "true")
+        expect("forced colour, merged hunks and blank-empty context hide no line",
+               sorted(converge(plan, base="kinds-base")[1]), want)
+        for key in ("color.ui", "color.diff", "diff.interHunkContext", "diff.suppressBlankEmpty"):
+            run("config", "--unset", key)
+        strict = subprocess.run([sys.executable, __file__, "converge", str(plan), "--base", "kinds-base"], capture_output=True,
+                                text=True, cwd=tmp, env={**os.environ, "PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "0"})
+        expect("converge exits 1 on an unapproved suppression", strict.returncode, 1)
+        expect("the report prints every gap, a name that is not UTF-8 escaped",
+               ("Traceback" in strict.stderr, "unapproved suppression: src/blank.py: noqa" in strict.stdout,
+                not raw_names or "unapproved suppression: src/caf\\udce9.py: noqa" in strict.stdout), (False, True, True))
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/tracked_*`\n- suppress: `src/**` " + " ".join(KINDS) + "\n"
+                        "- check: `true`\n### T2 (main) B\n- allow: `src/**`\n- forbid: `src/tracked_*`\n"
+                        "- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
+        expect("a suppress glob outside its task's allow does not approve",
+               sorted(g for g in converge(plan, base="kinds-base")[1]), [w for w in want if "untracked_" in w or w in edge])
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- suppress: `src/other/**` " + " ".join(KINDS) + "\n"
+                        "- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
+        expect("a suppress glob that does not match the path does not approve", sorted(converge(plan, base="kinds-base")[1]), want)
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- check: `true`\n### T2 (builder) B\n- allow: `src/**`\n"
+                        "- suppress: `src/**` " + " ".join(KINDS) + "\n- check: `true`\n- not needed: dropped\n"
+                        "## Proof\n1. ok\n## Result\n1. PASS\n")
+        expect("a task marked not needed approves nothing", sorted(converge(plan, base="kinds-base")[1]), want)
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- forbid: `src/tracked_noqa.py`\n"
+                        "- suppress: `src/**` " + " ".join(KINDS) + "\n- check: `true`\n### T2 (main) B\n"
+                        "- allow: `src/tracked_noqa.py`\n- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
+        expect("a forbidden path is not approved by that task",
+               converge(plan, base="kinds-base")[1], [w for w in want if "src/tracked_noqa" in w])
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- suppress: `src/**` " + " ".join(KINDS) + "\n"
+                        "- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
+        expect("every kind approved: no gap", converge(plan, base="kinds-base")[1], [])
+        plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/**`\n- suppress: `src/**` noqa\n"
+                        "- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
+        expect("a bullet approves only the kinds it names",
+               sorted(converge(plan, base="kinds-base")[1]), [w for w in want if ": noqa (" not in w])
+        plan.write_text("## Steps\n1. x\n## Proof\n1. y\n")
+        (repo / "src" / "locked.py").write_text("x = 1\n")
+        (repo / "src" / "locked.py").chmod(0)
+        nt_notes, nt_gaps = converge(plan, base="kinds-base")
+        (repo / "src" / "locked.py").chmod(0o644)
+        saved_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = ""
+        try:
+            no_git = converge(plan, base="kinds-base")
+        except OSError as e:
+            no_git = ([], [f"raised {e}"])
+        finally:
+            os.environ["PATH"] = saved_path
+        expect("a plan without Tasks passes when git is missing", no_git[1], [])
+        expect("an unreadable untracked file is noted, not fatal",
+               any(n.startswith("floor: src/locked.py: not read") for n in nt_notes) or os.geteuid() == 0, True)
+        expect("a plan without Tasks passes with suppressions", nt_gaps, [])
+        expect("a plan without Tasks still notes them", "floor: src/edge.py: added suppression `# " + "type: ignore`" in nt_notes, True)
+        run("checkout", "-q", "--", ".")
+        run("reset", "-q", "--hard")
+        run("clean", "-qfd", "src")
+        (repo / "intent" / "x.main.flow.json").unlink()
 
     failures += map_self_test()
     if failures:
@@ -1543,6 +1805,10 @@ def map_self_test():
 
 
 def main(argv):
+    try:  # a path that is not UTF-8 prints escaped instead of crashing the report
+        sys.stdout.reconfigure(errors="backslashreplace")
+    except (AttributeError, ValueError):
+        pass
     if argv == ["--self-test"]:
         return self_test()
     if len(argv) == 2 and argv[0] in ("clarify", "map"):

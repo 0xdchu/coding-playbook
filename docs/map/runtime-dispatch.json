@@ -26,7 +26,7 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 134,
+          "line": 163,
           "label": "def parse_tasks"
         }
       ]
@@ -93,7 +93,7 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 779,
+          "line": 866,
           "label": "def converge"
         }
       ]
