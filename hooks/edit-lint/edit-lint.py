@@ -100,14 +100,12 @@ def parse_lint(data):
 
 
 def glob_match(glob, rel):
-    """One translator for every glob; a glob with no `/` is matched against the file name alone."""
-    if "/" not in glob:
-        rel = rel.rpartition("/")[2]
+    """One translator for every glob; a glob with no `/` outside its classes is matched against the file name alone."""
     # `**/` matches zero or more folders; a plain `*` stays inside one folder
-    rx, i = "", 0
+    rx, i, has_slash = "", 0, False
     while i < len(glob):
         if glob.startswith("**/", i):
-            rx, i = rx + "(?:[^/]+/)*", i + 3
+            rx, i, has_slash = rx + "(?:[^/]+/)*", i + 3, True
         elif glob.startswith("**", i):
             rx, i = rx + ".*", i + 2
         elif glob[i] == "*":
@@ -118,14 +116,17 @@ def glob_match(glob, rel):
             neg = glob[i + 1] in ("!", "^")
             start = i + 1 + neg  # the first member may be `]`
             end = glob.index("]", start + 1)
-            raw = glob[start:end].replace("/", "")
+            raw = glob[start:end]  # `/` stays, so a range that ends at it keeps its other members
             # `\`, `[` and `]` are members; a `-` at either edge is a member, not a range
             body = "".join("\\" + c if c in "\\[]" or (c == "-" and k in (0, len(raw) - 1)) else c
                            for k, c in enumerate(raw))
             # a class never matches a folder separator
-            rx, i = rx + ("[^" + body + "/]" if neg else "[" + body + "]"), end + 1
+            rx, i = rx + ("[^" + body + "/]" if neg else "(?!/)[" + body + "]"), end + 1
         else:
+            has_slash = has_slash or glob[i] == "/"
             rx, i = rx + re.escape(glob[i]), i + 1
+    if not has_slash:
+        rel = rel.rpartition("/")[2]
     return re.fullmatch(rx, rel) is not None
 
 
@@ -485,8 +486,14 @@ def self_test():
             ("[!]]x.py", "ax.py"), ("[^]]x.py", "]x.py"), ("[!]a]*.py", "b.py"), ("[!]a]*.py", "a.py"), ("[a-]*.py", "-x.py"),
             ("[!\\-]*.py", "a.py"), ("[!\\-]*.py", "-a.py"), ("[^_\\-]*.py", "\\a.py"), ("src/[!\\-]*.md", "x.md"))],
                [True, False, True, False, True, False, True, False, True, True, False, False, True])
+        expect("a range with / as an endpoint keeps its range, and never matches /", [glob_match(g, p) for g, p in (
+            ("src/[/-9]x", "src/5x"), ("src/[/-9]x", "src/.x"), ("src/a[/-9]b", "src/a/b"), ("src/[!/-9]x", "src/ax"),
+            ("src/[!/-9]x", "src/5x"), ("src/a[.-0]b", "src/a/b"), ("src/a[+-9]b", "src/a/b"), ("src/[/a]x", "src/ax"),
+            ("[/-9]x.py", "src/5x.py"), ("[/-9]x.py", "5x.py"), ("src/[a/-z]x", "src/5x"),
+            ("a**/b.py", "ax/b.py"), ("**/a**b", "a/xb"))],
+               [True, False, False, True, False, False, False, True, True, True, True, True, True])
         expect("a literal [ then ^ in a class", (glob_match("[[^]*.py", "src/^a.py"), glob_match("[[^]*.py", "src/!a.py")), (True, False))
-        for bad_glob in ("src/[z-a].py",):
+        for bad_glob in ("src/[z-a].py", "[a-/]x", "[/--]x"):
             try:
                 parse_lint(json.dumps({"lint": [{"glob": bad_glob, "command": "x"}]}).encode())
                 failures.append(f"parse_lint accepted the glob {bad_glob}")
