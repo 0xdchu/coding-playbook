@@ -1,4 +1,4 @@
-status: building # draft → planned → building → verified
+status: verified # draft → planned → building → verified
 
 # Plan: converge fails on unapproved lint suppressions
 
@@ -82,3 +82,11 @@ Design: not needed: no new component, no stored data, no outside service. One sc
 6. PASS, `maint/check.py` passes. Install `--settings` then `--check` under a scratch HOME both exit 0. `sdlc-check.py map .` reports 0 gaps, after the map's citations of `parse_tasks`, `converge` and `main` were moved to their new lines and 4 views re-rendered.
 7. PASS, `converge` on this branch: 17 changed paths, no gap except Results, and no unapproved suppression.
 9. PASS, a fresh Sonnet agent given only the changed `SKILL.md` and a scratch repo wrote ``- suppress: `src/legacy.py` noqa`` for a `# noqa: F401`. With the line, `converge` exits 0 and prints `suppression approved: src/legacy.py noqa by T1`. Without it, `converge` exits 1 with `unapproved suppression: src/legacy.py: noqa (+1)`. Its guesses: whether a plan may exist without an intent, front matter at the plan's top, Proof for a plan with no Outcome items, and `noqa` vs `noqa: F401` as the kind (the example settled it). None of the guesses concern the new bullet beyond the kind name.
+8. PASS, hard-reviewer (Fable 5.2) over five reviews:
+   - Round 1: FAIL, 3 MAJOR and 7 MINOR, all fixed in c620804.
+   - Round 2: FAIL, 1 MAJOR and 7 MINOR, all fixed in f200fa1. The owner approved this third round.
+   - Round 3: PASS, with 3 realistic MINORs, fixed in c3526bb.
+   - The check of those fixes: FAIL, 1 MAJOR (macOS) and 1 MINOR, fixed in 11f84f6. The owner approved this fix.
+   - Re-check: PASS, with no open issue.
+
+   Not run anywhere: macOS.

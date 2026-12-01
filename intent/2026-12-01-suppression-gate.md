@@ -1,5 +1,5 @@
 ---
-status: approved # draft → approved → planned → building → verified → shipped (PR #n)
+status: verified # draft → approved → planned → building → verified → shipped (PR #n)
 ---
 # converge fails on unapproved lint suppressions
 
