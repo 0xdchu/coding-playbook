@@ -240,9 +240,9 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 1797,
+          "line": 1807,
           "label": "main",
-          "end_line": 1799
+          "end_line": 1809
         },
         {
           "path": "tools/sdlc-check.py",

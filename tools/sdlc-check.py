@@ -1363,11 +1363,16 @@ def self_test():
         (repo / "src" / "star*.py").write_text("a = 1\n")
         (repo / "src" / "starfoo.py").write_text("x = 1  # " + "noqa\n")
         (repo / "src" / "blank.py").write_text("a = 10\n\nb = 20\n" + "x\n" * 6 + "c = 30\nd = 4  # " + "noqa\n")
-        (repo / "src" / os.fsdecode(b"caf\xe9.py")).write_text("x = 1  # " + "noqa\n")
+        try:  # macOS refuses a name that is not UTF-8: test it only where the file system takes one
+            (repo / "src" / os.fsdecode(b"caf\xe9.py")).write_text("x = 1  # " + "noqa\n")
+            raw_names = True
+        except OSError:
+            raw_names = False
         (repo / "intent" / "x.main.flow.json").write_text('{"note": "# ' + 'noqa"}\n')
         run("add", "src")
         (repo / "src" / "back\\slash.py").write_text("x = 1  # " + "noqa\n")
-        (repo / "src" / os.fsdecode(b"caf\xe9_u.py")).write_text("x = 1  # " + "noqa\n")
+        if raw_names:
+            (repo / "src" / os.fsdecode(b"caf\xe9_u.py")).write_text("x = 1  # " + "noqa\n")
         (repo / "src" / "cr_u.py").write_bytes(b"x = 1\rimport os  # " + b"noqa\n")
         (repo / "src" / "edge_u.py").write_text("def f(floor: float = g()):  # " + "type: ignore\n")
         for kind, lines in S.items():
@@ -1387,9 +1392,10 @@ def self_test():
                 "unapproved suppression: src/nodiff.py: noqa (+1): `# " + "noqa`",
                 "unapproved suppression: src/starfoo.py: noqa (+1): `# " + "noqa`",
                 "unapproved suppression: src/edge_u.py: type-ignore (+1): `# " + "type: ignore`",
-                "unapproved suppression: src/blank.py: noqa (+1): `# " + "noqa`",
-                "unapproved suppression: " + os.fsdecode(b"src/caf\xe9.py") + ": noqa (+1): `# " + "noqa`",
-                "unapproved suppression: " + os.fsdecode(b"src/caf\xe9_u.py") + ": noqa (+1): `# " + "noqa`"]
+                "unapproved suppression: src/blank.py: noqa (+1): `# " + "noqa`"]
+        if raw_names:
+            edge += ["unapproved suppression: " + os.fsdecode(b"src/caf\xe9.py") + ": noqa (+1): `# " + "noqa`",
+                     "unapproved suppression: " + os.fsdecode(b"src/caf\xe9_u.py") + ": noqa (+1): `# " + "noqa`"]
         want = sorted(want + edge)
         expect("each kind is a gap, tracked and untracked, past header-shaped lines, a `floor:` word and a space in the "
                "path; a move, a removal and Markdown are not", sorted(k_gaps), want)
@@ -1403,8 +1409,12 @@ def self_test():
                sorted(converge(plan, base="kinds-base")[1]), want)
         for key in ("color.ui", "color.diff", "diff.interHunkContext", "diff.suppressBlankEmpty"):
             run("config", "--unset", key)
-        expect("converge exits 1 on an unapproved suppression",
-               cli("converge", str(plan), "--base", "kinds-base").returncode, 1)
+        strict = subprocess.run([sys.executable, __file__, "converge", str(plan), "--base", "kinds-base"], capture_output=True,
+                                text=True, cwd=tmp, env={**os.environ, "PYTHONIOENCODING": "utf-8:strict", "PYTHONUTF8": "0"})
+        expect("converge exits 1 on an unapproved suppression", strict.returncode, 1)
+        expect("the report prints every gap, a name that is not UTF-8 escaped",
+               ("Traceback" in strict.stderr, "unapproved suppression: src/blank.py: noqa" in strict.stdout,
+                not raw_names or "unapproved suppression: src/caf\\udce9.py: noqa" in strict.stdout), (False, True, True))
         plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/tracked_*`\n- suppress: `src/**` " + " ".join(KINDS) + "\n"
                         "- check: `true`\n### T2 (main) B\n- allow: `src/**`\n- forbid: `src/tracked_*`\n"
                         "- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
