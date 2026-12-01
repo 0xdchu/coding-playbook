@@ -102,7 +102,7 @@ def parse_lint(data):
 
 def glob_match(glob, rel):
     if "/" not in glob:
-        return fnmatch.fnmatchcase(rel.rpartition("/")[2], glob)
+        return fnmatch.fnmatchcase(rel.rpartition("/")[2], glob.replace("[^", "[!"))  # `[^…]` negates, as with `/`
     # `**/` matches zero or more folders; a plain `*` stays inside one folder
     rx, i = "", 0
     while i < len(glob):
@@ -279,7 +279,8 @@ def pre_tool(event):
     tool, params = event.get("tool_name"), event.get("tool_input") or {}
     where = store().resolve()
     why = ("edit-lint: only the owner approves a lint file, in their own terminal; agents never touch "
-           f"{where} or run `edit-lint.py approve`. Ask the owner instead.")
+           f"{where} or run `edit-lint.py approve`. Ask the owner if you need that. A commit message or PR body that only "
+           "names them is refused too: write the text to a file and pass it with `-F` or `--body-file`.")
     if tool in EDIT_TOOLS:
         raw = params.get("file_path") or params.get("notebook_path")
         if isinstance(raw, str) and raw:
@@ -471,6 +472,7 @@ def self_test():
         expect("a negated class never crosses a folder", (glob_match("src/test[!s]*.py", "src/test/a.py"),
                                                              glob_match("src/test[^s]*.py", "src/test/a.py"),
                                                              glob_match("src/test[^s]*.py", "src/testa.py")), (False, False, True))
+        expect("[^…] negates in a glob with no / too", (glob_match("[^_]*.py", "src/a.py"), glob_match("[^_]*.py", "src/_a.py")), (True, False))
         for bad_glob in ("src/[z-a].py",):
             try:
                 parse_lint(json.dumps({"lint": [{"glob": bad_glob, "command": "x"}]}).encode())
@@ -623,6 +625,8 @@ def self_test():
                          ("a heredoc body (refused on purpose)", {"tool_name": "Bash", "tool_input": {"command": "cat > /tmp/b.md <<'E'\nrun edit-lint.py approve <repo>\nE"}}),
                          ("a grep for the words (refused on purpose)", {"tool_name": "Bash", "tool_input": {"command": 'grep -n "edit-lint.py approve" README.md'}})]:
             expect(f"pre-tool denies: {name}", bool(pre_tool(ev)), True)
+        expect("the deny reason names the way out for message text", "`-F` or `--body-file`" in pre_tool(
+            {"tool_name": "Bash", "tool_input": {"command": 'git commit -m "see edit-lint.py approve"'}}), True)
         for name, ev in [("an ordinary edit", {"tool_name": "Edit", "tool_input": {"file_path": str(repo / "src/a.py")}}),
                          ("an ordinary command", {"tool_name": "Bash", "tool_input": {"command": "git status"}}),
                          ("the hook's own folder", {"tool_name": "Bash", "tool_input": {"command": "ls ~/.claude/hooks/edit-lint/"}}),
