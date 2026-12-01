@@ -49,6 +49,7 @@ owner terminal: python3 ~/.claude/hooks/edit-lint/edit-lint.py approve [<repo>]
   - A negated glob class never matches `/`, and an invalid glob makes the file unparsable.
   - The module docstring is updated, and no longer says the terminal check is a fence on its own.
 - The check of those fixes failed (three MINORs). The owner chose these fixes: no exemption for message text at all; `approve` also caught as an argument list; `[^…]` treated like `[!…]`.
+- The next checks: a `[^…]` rewrite for globs with no `/` broke `[[^]`. The owner chose the root fix: every glob goes through one translator, and a glob with no `/` is matched against the file name. The deny reason names `-F`/`--body-file`.
 - **Fast path** (≤ 1 s): when there is no `.claude/lint.json` at the top, the hook exits after one `git rev-parse` and one stat.
 - **Installer**: copy to `~/.claude/hooks/edit-lint/edit-lint.py`. With `--settings`, register two entries:
   - `PostToolUse` (matcher `Edit|Write|MultiEdit|NotebookEdit`, timeout 90): `python3 "$HOME/.claude/hooks/edit-lint/edit-lint.py" post-tool || true`

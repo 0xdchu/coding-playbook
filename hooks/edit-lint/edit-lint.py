@@ -29,7 +29,6 @@ words split or encoded to hide them.
 The hook never blocks: post-tool and pre-tool always exit 0, and any error becomes at most one line to the agent.
 Edits made through shell commands are not seen.
 """
-import fnmatch
 import hashlib
 import json
 import os
@@ -101,8 +100,9 @@ def parse_lint(data):
 
 
 def glob_match(glob, rel):
+    """One translator for every glob; a glob with no `/` is matched against the file name alone."""
     if "/" not in glob:
-        return fnmatch.fnmatchcase(rel.rpartition("/")[2], glob.replace("[^", "[!"))  # `[^…]` negates, as with `/`
+        rel = rel.rpartition("/")[2]
     # `**/` matches zero or more folders; a plain `*` stays inside one folder
     rx, i = "", 0
     while i < len(glob):
@@ -117,7 +117,7 @@ def glob_match(glob, rel):
         elif glob[i] == "[" and "]" in glob[i + 2:]:
             end = glob.index("]", i + 2)
             body = glob[i + 1:end]
-            body = body.replace("\\", "\\\\").replace("/", "")
+            body = body.replace("\\", "\\\\").replace("[", "\\[").replace("/", "")  # `[` inside a class is literal
             body = "^/" + body[1:] if body[:1] in ("!", "^") else body  # a class never matches a folder separator
             rx, i = rx + "[" + body + "]", end + 1
         else:
@@ -473,6 +473,10 @@ def self_test():
                                                              glob_match("src/test[^s]*.py", "src/test/a.py"),
                                                              glob_match("src/test[^s]*.py", "src/testa.py")), (False, False, True))
         expect("[^…] negates in a glob with no / too", (glob_match("[^_]*.py", "src/a.py"), glob_match("[^_]*.py", "src/_a.py")), (True, False))
+        for g, name in (("[[^]*.py", "^a.py"), ("[[^]*.py", "!a.py"), ("[!_]*.py", "a.py"), ("*.[ch]", "x.c"), ("?.py", "a.py"),
+                        ("[]a]*.py", "]x.py"), ("*.py", "a.txt")):
+            expect(f"a glob with and without a folder agree: {g} on {name}", glob_match(g, "src/" + name), glob_match("src/" + g, "src/" + name))
+        expect("a literal [ then ^ in a class", (glob_match("[[^]*.py", "src/^a.py"), glob_match("[[^]*.py", "src/!a.py")), (True, False))
         for bad_glob in ("src/[z-a].py",):
             try:
                 parse_lint(json.dumps({"lint": [{"glob": bad_glob, "command": "x"}]}).encode())
