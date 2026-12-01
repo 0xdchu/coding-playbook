@@ -118,9 +118,10 @@ def glob_match(glob, rel):
             neg = glob[i + 1] in ("!", "^")
             start = i + 1 + neg  # the first member may be `]`
             end = glob.index("]", start + 1)
-            body = glob[start:end].replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]").replace("/", "")
-            if body.startswith("-"): body = "\\" + body  # a `-` at either edge is a member, not a range
-            if body.endswith("-") and not body.endswith("\\-"): body = body[:-1] + "\\-"
+            raw = glob[start:end].replace("/", "")
+            # `\`, `[` and `]` are members; a `-` at either edge is a member, not a range
+            body = "".join("\\" + c if c in "\\[]" or (c == "-" and k in (0, len(raw) - 1)) else c
+                           for k, c in enumerate(raw))
             # a class never matches a folder separator
             rx, i = rx + ("[^" + body + "/]" if neg else "[" + body + "]"), end + 1
         else:
@@ -481,8 +482,9 @@ def self_test():
             expect(f"a glob with and without a folder agree: {g} on {name}", glob_match(g, "src/" + name), glob_match("src/" + g, "src/" + name))
         expect("negated classes with `-` or `]` first", [glob_match(g, "src/" + n) for g, n in (
             ("[!-_]*.py", "Main.py"), ("[!-_]*.py", "-a.py"), ("[!-.]*.md", "a.md"), ("[!-.]*.md", ".a.md"),
-            ("[!]]x.py", "ax.py"), ("[^]]x.py", "]x.py"), ("[!]a]*.py", "b.py"), ("[!]a]*.py", "a.py"), ("[a-]*.py", "-x.py"))],
-               [True, False, True, False, True, False, True, False, True])
+            ("[!]]x.py", "ax.py"), ("[^]]x.py", "]x.py"), ("[!]a]*.py", "b.py"), ("[!]a]*.py", "a.py"), ("[a-]*.py", "-x.py"),
+            ("[!\\-]*.py", "a.py"), ("[!\\-]*.py", "-a.py"), ("[^_\\-]*.py", "\\a.py"), ("src/[!\\-]*.md", "x.md"))],
+               [True, False, True, False, True, False, True, False, True, True, False, False, True])
         expect("a literal [ then ^ in a class", (glob_match("[[^]*.py", "src/^a.py"), glob_match("[[^]*.py", "src/!a.py")), (True, False))
         for bad_glob in ("src/[z-a].py",):
             try:
