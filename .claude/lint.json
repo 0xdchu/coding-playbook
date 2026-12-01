@@ -1,0 +1,4 @@
+{"lint": [
+  {"glob": "*.py", "command": "python3 -c 'import ast, sys; p = sys.argv[1]; ast.parse(open(p, encoding=\"utf-8\").read(), p)'"},
+  {"glob": "*.json", "command": "python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding=\"utf-8\"))'"}
+]}
