@@ -240,18 +240,18 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 1545,
+          "line": 1687,
           "label": "main",
-          "end_line": 1547
+          "end_line": 1689
         },
         {
           "path": "tools/sdlc-check.py",
-          "line": 779,
+          "line": 838,
           "label": "def converge"
         },
         {
           "path": "tools/sdlc-check.py",
-          "line": 134,
+          "line": 161,
           "label": "def parse_tasks"
         }
       ],

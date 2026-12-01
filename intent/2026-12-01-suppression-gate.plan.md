@@ -1,4 +1,4 @@
-status: planned # draft → planned → building → verified
+status: building # draft → planned → building → verified
 
 # Plan: converge fails on unapproved lint suppressions
 
@@ -57,3 +57,10 @@ Design: not needed: no new component, no stored data, no outside service. One sc
 8. hard-reviewer PASS on the diff, with converge's output.
 
 ## Result
+1. PASS, `sdlc-check.py --self-test`: 21 suppression lines across the 8 kinds each match only their kind, and 5 near-misses match nothing. Each kind is a gap in a tracked diff and in an untracked file (16 gaps). A move within a file, a removed suppression and a Markdown file are not gaps. `converge` exits 1. Mutation check in a scratch copy: removing the per-kind net count, the kind match, the contract check, the untracked scan, the gap or the parser's kind check, or narrowing the `noqa`, `ts-ignore` or `allow` patterns, each fails the self-test.
+2. PASS, same self-test: approved suppressions become `suppression approved: … by T1` notes and are not gaps. A bullet approves only the kinds it names. A `suppress` glob outside its task's `allow`, or on a path the task forbids, does not approve. A bullet with no glob, no kind or an unknown kind is refused.
+3. PASS, same self-test: a plan without `## Tasks` passes with 16 added suppressions. An added skip, a deleted test and 3 removed asserts are notes, not gaps.
+4. PASS, `dispatch.py --self-test`: the fixture T1 has a `- suppress:` bullet, and `--task` gives the same contract as the flags.
+5. PASS, read: `skills/sdlc/SKILL.md` (the Tasks format bullet for `- suppress:`, and the Phase 4 converge paragraph); `docs/internals.md` line 7 (the `sdlc-check.py` self-test names the CPB-18 gate); `rules/agents/reviewer.md` check 2 still says "Flag any unrequested linter or type-checker suppression".
+6. PASS, `maint/check.py` passes. Install `--settings` then `--check` under a scratch HOME both exit 0. `sdlc-check.py map .` reports 0 gaps, after the map's citations of `parse_tasks`, `converge` and `main` were moved to their new lines and the 4 views re-rendered.
+7. PASS, `converge` on this branch: 13 changed paths, no gap except the Results this commit fills, and no unapproved suppression.

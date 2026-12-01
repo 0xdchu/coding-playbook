@@ -301,7 +301,7 @@ def self_test():
 
         plan = Path(tmp) / "x.plan.md"
         plan.write_text("# Plan\n\n## Tasks\n\n### T1 (builder, parallel) Parser\n- allow: `src/**` `tests/**`\n"
-                        "- forbid: `src/b.py`\n- check: `make test`\n- check: `make lint`\n\n### T2 (main) Guard\n"
+                        "- forbid: `src/b.py`\n- suppress: `src/**` noqa\n- check: `make test`\n- check: `make lint`\n\n### T2 (main) Guard\n"
                         "- allow: `hooks/**`\n- check: `make test`\n\n### T3 (builder) Docs\n- allow: `docs/**`\n"
                         "- check: `make docs`\n- not needed: merged into T1\n\n## Proof\n1. tests\n")
         flags = ("--allow", "src/**", "tests/**", "--forbid", "src/b.py", "--check", "make test", "--check", "make lint")
