@@ -693,10 +693,16 @@ def guard():
 
 
 def git(top, *args):
-    out = subprocess.run(["git", "-C", str(top), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # bytes, decoded here: text mode would turn a lone CR into a line break (CPB-18)
+    out = subprocess.run(["git", "-C", str(top), *args], capture_output=True)
     if out.returncode != 0:
-        raise Malformed(f"git {' '.join(args)}: {out.stderr.strip()}")
-    return out.stdout
+        raise Malformed(f"git {' '.join(args)}: {out.stderr.decode('utf-8', 'replace').strip()}")
+    return out.stdout.decode("utf-8", "replace")
+
+
+def git_paths(top, *args):
+    """Paths from a `-z` git listing: raw, never C-quoted, whatever characters they hold."""
+    return {p for p in git(top, *args, "-z").split("\0") if p}
 
 
 def changed_paths(top, base):
@@ -708,9 +714,9 @@ def changed_paths(top, base):
             raise Malformed("no origin/main or main to compare with; pass --base")
         base = refs[0]
     mb = git(top, "merge-base", base, "HEAD").strip()
-    paths = set(git(top, "-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", mb).splitlines())
-    paths |= set(git(top, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard").splitlines())
-    return base, sorted(p for p in paths if p)
+    paths = git_paths(top, "diff", "--no-color", "--no-ext-diff", "--name-only", "--no-renames", mb)
+    paths |= git_paths(top, "ls-files", "--others", "--exclude-standard")
+    return base, sorted(paths)
 
 
 def floor_notes(top, base, paths, own):
@@ -726,7 +732,7 @@ def floor_notes(top, base, paths, own):
                 entry[1] = entry[1] or text
                 notes.append(f"floor: {path}: added suppression `{text}`")
     mb = git(top, "merge-base", base, "HEAD").strip()
-    untracked = sorted(p for p in set(git(top, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard").splitlines()) if p)
+    untracked = sorted(git_paths(top, "ls-files", "--others", "--exclude-standard"))
     for p in paths:
         if p in own:
             continue
@@ -735,10 +741,11 @@ def floor_notes(top, base, paths, own):
     for p in paths:
         if p in own or p.endswith(".md") or p in untracked:
             continue
-        # one file at a time, the pathspec literal, and hunk lines taken by the hunk header's counts: no
-        # header-shaped content line, user diff setting or odd path name can move a line to the wrong file (CPB-18)
-        diff = git(top, "--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-renames", "--no-ext-diff",
-                   "--no-textconv", "--unified=0", mb, "--", p)
+        # one file at a time, the pathspec literal, colour, external diff, textconv and binary detection off, and hunk
+        # lines taken by the hunk header's counts: no header-shaped content line, user diff setting, attribute or odd
+        # path name can hide a line or move it to the wrong file (CPB-18)
+        diff = git(top, "--literal-pathspecs", "diff", "--no-color", "--no-renames", "--no-ext-diff", "--no-textconv",
+                   "--text", "--unified=0", mb, "--", p)
         old_left = new_left = 0
         for raw in diff.split("\n"):
             if old_left or new_left:
@@ -768,7 +775,12 @@ def floor_notes(top, base, paths, own):
     for p in untracked:
         if p in own or p.endswith(".md") or not (top / p).is_file():
             continue
-        for line in (top / p).read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            content = (top / p).read_bytes().decode("utf-8", "replace")
+        except OSError as e:
+            notes.append(f"floor: {p}: not read ({e.strerror or e})")
+            continue
+        for line in content.split("\n"):
             count(p, line, 1)
             if "floor:" in line:
                 continue
@@ -887,7 +899,7 @@ def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
             notes.append(f"{t['id']} not needed: {t['not_needed']}")
         elif not any(in_contract(p, contracts[t["id"]]) for p in paths):
             gaps.append(f"{t['id']} ({t['title']}) changed none of its files")
-    more_notes, net = floor_notes(top, base, paths, own)
+    more_notes, net = floor_notes(top, base, paths, own | {p for p in paths if flow_of_intent(p)})
     notes += more_notes
     more_notes, more_gaps = suppression_verdicts(net, live, in_contract)
     notes += more_notes
@@ -1337,7 +1349,18 @@ def self_test():
         (repo / "src" / "edge.py").write_text("def f(floor: float = g()):  # " + "type: ignore\n")
         (repo / "src" / "my mod.py").write_text("x = 1  # " + "noqa\n")
         (repo / "src" / "tracked.md").write_text("Never write `# " + "noqa`.\n")
+        # review round 2: a quoted path, a lone CR, a -diff attribute, a glob-shaped path, the intent's own flow
+        (repo / "src" / 'we"ird.py').write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "cr.py").write_bytes(b"x = 1\rimport os  # " + b"noqa\n")
+        (repo / "src" / ".gitattributes").write_text("nodiff.py -diff\n")
+        (repo / "src" / "nodiff.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "star*.py").write_text("a = 1\n")
+        (repo / "src" / "starfoo.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "intent" / "x.main.flow.json").write_text('{"note": "# ' + 'noqa"}\n')
         run("add", "src")
+        (repo / "src" / "back\\slash.py").write_text("x = 1  # " + "noqa\n")
+        (repo / "src" / "cr_u.py").write_bytes(b"x = 1\rimport os  # " + b"noqa\n")
+        (repo / "src" / "edge_u.py").write_text("def f(floor: float = g()):  # " + "type: ignore\n")
         for kind, lines in S.items():
             (repo / "src" / f"untracked_{kind}.{ext[kind]}").write_text("\n".join(lines) + "\n")
         (repo / "src" / "notes.md").write_text("Write `# " + "noqa` only with approval.\n")
@@ -1347,16 +1370,28 @@ def self_test():
                       for kind, lines in S.items() for w in ("tracked", "untracked"))
         edge = ["unapproved suppression: src/edge.js: eslint-disable (+2): `// eslint-" + "disable`",
                 "unapproved suppression: src/edge.py: type-ignore (+1): `# " + "type: ignore`",
-                "unapproved suppression: src/my mod.py: noqa (+1): `# " + "noqa`"]
+                "unapproved suppression: src/my mod.py: noqa (+1): `# " + "noqa`",
+                'unapproved suppression: src/we"ird.py: noqa (+1): `# ' + 'noqa`',
+                "unapproved suppression: src/back\\slash.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/cr.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/cr_u.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/nodiff.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/starfoo.py: noqa (+1): `# " + "noqa`",
+                "unapproved suppression: src/edge_u.py: type-ignore (+1): `# " + "type: ignore`"]
         want = sorted(want + edge)
         expect("each kind is a gap, tracked and untracked, past header-shaped lines, a `floor:` word and a space in the "
                "path; a move, a removal and Markdown are not", sorted(k_gaps), want)
         lines_total = sum(len(v) for v in S.values())
         expect("the kind cases add up", lines_total, 23)
+        run("config", "color.ui", "always")
+        run("config", "color.diff", "always")
+        expect("forced colour hides no line", sorted(converge(plan, base="kinds-base")[1]), want)
+        run("config", "--unset", "color.ui")
+        run("config", "--unset", "color.diff")
         expect("converge exits 1 on an unapproved suppression",
                cli("converge", str(plan), "--base", "kinds-base").returncode, 1)
         plan.write_text("## Tasks\n### T1 (builder) A\n- allow: `src/tracked_*`\n- suppress: `src/**` " + " ".join(KINDS) + "\n"
-                        "- check: `true`\n### T2 (main) B\n- allow: `src/untracked_*` `src/notes.md` `src/moved.py` `src/gone.py` `src/edge.*` `src/my mod.py` `src/tracked.md`\n"
+                        "- check: `true`\n### T2 (main) B\n- allow: `src/**`\n- forbid: `src/tracked_*`\n"
                         "- check: `true`\n## Proof\n1. ok\n## Result\n1. PASS\n")
         expect("a suppress glob outside its task's allow does not approve",
                sorted(g for g in converge(plan, base="kinds-base")[1]), [w for w in want if "untracked_" in w or w in edge])
@@ -1380,12 +1415,18 @@ def self_test():
         expect("a bullet approves only the kinds it names",
                sorted(converge(plan, base="kinds-base")[1]), [w for w in want if ": noqa (" not in w])
         plan.write_text("## Steps\n1. x\n## Proof\n1. y\n")
+        (repo / "src" / "locked.py").write_text("x = 1\n")
+        (repo / "src" / "locked.py").chmod(0)
         nt_notes, nt_gaps = converge(plan, base="kinds-base")
+        (repo / "src" / "locked.py").chmod(0o644)
+        expect("an unreadable untracked file is noted, not fatal",
+               any(n.startswith("floor: src/locked.py: not read") for n in nt_notes) or os.geteuid() == 0, True)
         expect("a plan without Tasks passes with suppressions", nt_gaps, [])
         expect("a plan without Tasks still notes them", "floor: src/edge.py: added suppression `# " + "type: ignore`" in nt_notes, True)
         run("checkout", "-q", "--", ".")
         run("reset", "-q", "--hard")
         run("clean", "-qfd", "src")
+        (repo / "intent" / "x.main.flow.json").unlink()
 
     failures += map_self_test()
     if failures:
