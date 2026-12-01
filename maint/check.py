@@ -88,7 +88,7 @@ failures = []
 SELF_TESTS = [("maint/switch-model.py", False, None), ("tools/sdlc-check.py", False, None), ("hooks/loop/loop-stop.py", False, 600),
               ("hooks/graph/graph-hook.py", False, 600), ("hooks/gates/session-gates.py", False, None), ("tools/plane.py", False, None), ("hooks/1prompt/agent-guard.py", True, None),
               ("tools/dispatch.py", False, None), ("tools/loop.py", False, 600), ("hooks/loop/loop-wake.py", False, 600), ("hooks/saveit/saveit-hook.py", False, None),
-              ("tools/progress-diagram.py", False, None),
+              ("tools/progress-diagram.py", False, None), ("hooks/edit-lint/edit-lint.py", False, 300),
               ("hooks/owner-token-guard/owner-token-guard.py", True, None), ("maint/switch-test/switch-test.py", False, None),
               ("maint/cost-report.py", False, None)]
 IN_SWITCH_COPY = bool(os.environ.get("SWITCH_MODEL_SELF_TEST"))
@@ -223,6 +223,7 @@ self_test("hooks/saveit/saveit-hook.py")
 self_test("tools/loop.py")
 self_test("hooks/loop/loop-stop.py")
 self_test("hooks/graph/graph-hook.py")
+self_test("hooks/edit-lint/edit-lint.py")
 self_test("tools/plane.py")
 diagram = self_test("tools/progress-diagram.py")
 if diagram and diagram.returncode == 0 and diagram.stdout.startswith("not run"):
@@ -529,7 +530,9 @@ with tempfile.TemporaryDirectory() as home:
     commands = {event: [h.get("command") for e in hooks.get(event, []) for h in e.get("hooks", [])] for event in hooks}
     stop_timeouts = [h.get("timeout") for e in hooks.get("Stop", []) for h in e.get("hooks", [])]
     want = {"PreToolUse": ['python3 "$HOME/.claude/hooks/owner-token-guard/owner-token-guard.py"',
-                           'python3 "$HOME/.claude/hooks/gates/session-gates.py" pre-tool || true'],
+                           'python3 "$HOME/.claude/hooks/gates/session-gates.py" pre-tool || true',
+                           'python3 "$HOME/.claude/hooks/edit-lint/edit-lint.py" pre-tool || true'],
+            "PostToolUse": ['python3 "$HOME/.claude/hooks/edit-lint/edit-lint.py" post-tool || true'],
             "SessionStart": ["other-tool session-start", 'python3 "$HOME/.claude/hooks/saveit/saveit-hook.py" session-start || true',
                              'python3 "$HOME/.claude/hooks/graph/graph-hook.py" session-start || true'],
             "SessionEnd": ['python3 "$HOME/.claude/hooks/graph/graph-hook.py" session-end || true'],
@@ -542,7 +545,8 @@ with tempfile.TemporaryDirectory() as home:
             or not (claude / "hooks" / "saveit" / "saveit-hook.py").is_file() \
             or not (claude / "hooks" / "loop" / "loop-stop.py").is_file() \
             or not (claude / "hooks" / "graph" / "graph-hook.py").is_file() \
-            or not (claude / "hooks" / "gates" / "session-gates.py").is_file():
+            or not (claude / "hooks" / "gates" / "session-gates.py").is_file() \
+            or not (claude / "hooks" / "edit-lint" / "edit-lint.py").is_file():
         fail(f"install.py --settings session hooks: expected {want} registered once, the second run unchanged and --check clean; "
              f"got exits {[r.returncode for r in runs]}, {commands}")
 

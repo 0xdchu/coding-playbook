@@ -1,5 +1,5 @@
 ---
-status: approved # draft → approved → planned → building → verified → shipped (PR #n)
+status: shipped (PR #49) # draft → approved → planned → building → verified → shipped (PR #n)
 ---
 # Per-edit lint hook
 

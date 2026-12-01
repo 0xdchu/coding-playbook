@@ -14,7 +14,7 @@
       "sources": [
         {
           "path": "maint/install.py",
-          "line": 67,
+          "line": 68,
           "label": "def install_file"
         }
       ]
@@ -33,9 +33,9 @@
       "sources": [
         {
           "path": "maint/install.py",
-          "line": 37,
+          "line": 40,
           "label": "--check",
-          "end_line": 39
+          "end_line": 42
         }
       ]
     },
@@ -46,7 +46,7 @@
       "sources": [
         {
           "path": "maint/install.py",
-          "line": 67,
+          "line": 68,
           "label": "def install_file"
         }
       ]
@@ -59,7 +59,7 @@
       "sources": [
         {
           "path": "maint/install.py",
-          "line": 96,
+          "line": 99,
           "label": "PreToolUse"
         }
       ]
