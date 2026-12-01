@@ -48,6 +48,7 @@ owner terminal: python3 ~/.claude/hooks/edit-lint/edit-lint.py approve [<repo>]
   - Edit-tool paths are compared case-folded.
   - A negated glob class never matches `/`, and an invalid glob makes the file unparsable.
   - The module docstring is updated, and no longer says the terminal check is a fence on its own.
+- The check of those fixes failed (three MINORs). The owner chose these fixes: no exemption for message text at all; `approve` also caught as an argument list; `[^…]` treated like `[!…]`.
 - **Fast path** (≤ 1 s): when there is no `.claude/lint.json` at the top, the hook exits after one `git rev-parse` and one stat.
 - **Installer**: copy to `~/.claude/hooks/edit-lint/edit-lint.py`. With `--settings`, register two entries:
   - `PostToolUse` (matcher `Edit|Write|MultiEdit|NotebookEdit`, timeout 90): `python3 "$HOME/.claude/hooks/edit-lint/edit-lint.py" post-tool || true`

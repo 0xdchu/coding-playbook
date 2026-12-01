@@ -676,9 +676,9 @@
       "sources": [
         {
           "path": "hooks/edit-lint/edit-lint.py",
-          "line": 697,
+          "line": 678,
           "label": "main",
-          "end_line": 699
+          "end_line": 680
         }
       ],
       "row": 3,
