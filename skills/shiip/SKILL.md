@@ -20,12 +20,12 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
 ## Read first
 
 1. The repo's `CLAUDE.md`: its `## Ship` section, its Verify, and its HARD / MEDIUM / EASY lists. Shape of the section
-   (a repo without one: merge only if its rules do not keep merges with the owner and nothing deploys on merge, and
-   the deploy is always a stop):
+   (a repo without one: merge only if its rules do not keep merges with the owner, also when the merge deploys
+   through the repo's own workflow; a separate deploy command is always a stop):
    ```
    ## Ship
    - Verify: <the whole check command(s)>
-   - Merge: <gh pr merge flag, or "ask the owner first" when a merge publishes something>
+   - Merge: <gh pr merge flag, or "ask the owner first" only where the repo's rules keep merges with the owner>
    - Deploy: <exact command, or "none", or "ask">. Say if it runs before or after the merge.
    - After merge: <e.g. update the live checkout with a fast-forward pull and check it serves the change>
    - Ticket: <KEY>, done state <name>
@@ -97,8 +97,9 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
 ### 5. Merge  (stop and ask first if any of these is true)
 - the `Ship` section says to ask, the repo's rules keep merges with the owner, the change's content needs the owner's
   approval first under the global or the repo's rules (such as a change of what a guard allows, or of a model, rating
-  or review rule), or the merge publishes something outside (a site, a release, a production deploy on merge); or another open PR uses this branch as its base (retarget it to the
-  default branch first).
+  or review rule); or another open PR uses this branch as its base (retarget it to the default branch first). A merge
+  that publishes or deploys through the repo's own workflow (a site, a production deploy on merge) is not a stop
+  (owner decision 2026-12-02); check the hosting link first as the global rules say. Tags and releases stay a stop.
 - At the stop, ask in one message: merge now and how, which deploy command (and whether it restarts anything), what to
   do after the merge; offer to write these as a `## Ship` section in the repo's `CLAUDE.md` (its own small PR). When the
   merge stays with the owner, also tell them that typing `/steward` (built into Claude Code) keeps this session watching
