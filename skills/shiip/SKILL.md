@@ -102,8 +102,9 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
   rule); or another open PR uses this branch as its base (retarget it to the default branch first).
 - Not a stop (owner decision 2026-12-02): a merge that publishes or deploys (a site, a production deploy on merge,
   through the repo's workflow or the hosting's git integration); check the hosting link first as the global rules say,
-  when the repo has one. A `Ship` section or repo line that says to ask is not a stop either: fix it in the repo's
-  next PR.
+  when the repo has one. A `Ship` section or repo line that keeps merges with the owner, or says to ask before a merge
+  that publishes or deploys, is not a stop either: fix it in the repo's next PR. A line that asks for another reason
+  in the stop list above (a release or package, content needing approval) still stops.
 - At the stop, ask in one message: merge now and how, which deploy command (and whether it restarts anything), what to
   do after the merge; offer to write these as a `## Ship` section in the repo's `CLAUDE.md` (its own small PR). When the
   merge stays with the owner, also tell them that typing `/steward` (built into Claude Code) keeps this session watching
@@ -164,6 +165,7 @@ serves the change (or the deploy is explicitly "not run"), the ticket is in its 
 
 | Date | What happened | What changed |
 |---|---|---|
+| 02/12/2026 | Owner decision (CPB-22): merge on its own also when the merge publishes or deploys. Dry-run trial by a fresh agent on five cases (CI deploy with and without `## Ship`, a manual `vercel --prod`, a tag and release, a repo line keeping merges with the owner): the first four were decided as meant; the fifth still stopped, and the hosting-link check for a repo with no link was a guess | Step 5 and Read-first follow the global override of a repo's ask line (fixed in that repo's next PR); a merge that cuts a release or publishes a package still stops; the hosting-link check applies when the repo has one |
 | 26/11/2026 | Dry-run trial of v5 by a fresh agent on a scratch repo (no remote): the five CI and comment cases were decided as meant. Guesses left: the ticket key from the branch name, which Verify wins when `## Ship` and `## Verify` both exist, the main checkout being the task worktree in step 7, a CI fix at EASY | A CI or comment fix is rated again with the whole diff and reviewed as that rating asks; review fixes: comments read late and again before merge, `CHANGES_REQUESTED`, a long CI watch, owner-approval content is a merge stop; the other guesses are left for the next real run |
 | 26/11/2026 | Moved into this repo; the line naming two repos that keep merges with the owner became the general rule. Compared with Claude Code's built-in `/ship` (commit, push, PR, same-session review, watches CI and comments up to 7 days, never merges). It watches CI; this skill merged on MERGEABLE without waiting for checks | Step 4 waits for `gh pr checks --watch` (CI that has not registered yet is not "none"; 2 CI fix rounds) and reads conversation and inline PR comments before merge (strangers' comments go to the owner); step 5 points the owner to `/steward` when the merge is theirs; v5 |
 | 24/11/2026 | Claude Code shipped a built-in `/ship` command, so typing `/ship` no longer reached this skill | Renamed to `/shiip` (folder `skills/shiip`); the repo section is still `## Ship` |
