@@ -12,20 +12,21 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
 ## Not for
 
 - Unbuilt or untested work: build it first (`/sdlc`). Saving state for later: `/handoff`. Review only: `/code-review`.
-- Tags, releases, and a repo whose global or own rules keep every merge with the owner (such as a shared-memory repo):
-  always ask the owner first, `/shiip` does not cover them.
+- Tags, releases (also a merge whose workflow cuts a tag or release or publishes a package), and a repo where GitHub
+  keeps merges with the owner (such as a shared-memory repo): always ask the owner first, `/shiip` does not cover them.
 - Claude Code's built-in `/ship` is a different command: it reviews in the session that wrote the change and never
   merges. In a repo that follows these rules, the owner uses `/shiip`.
 
 ## Read first
 
 1. The repo's `CLAUDE.md`: its `## Ship` section, its Verify, and its HARD / MEDIUM / EASY lists. Shape of the section
-   (a repo without one: merge only if its rules do not keep merges with the owner, also when the merge deploys
-   through the repo's own workflow; a separate deploy command is always a stop):
+   (a repo without one: merge, also when the merge deploys; a separate deploy command is always a stop). A repo line
+   that keeps merges with the owner, or says to ask before a merge that publishes or deploys, is overridden by the
+   global rules (owner decision 2026-12-02): merge, and fix that line in the repo's next PR:
    ```
    ## Ship
    - Verify: <the whole check command(s)>
-   - Merge: <gh pr merge flag, or "ask the owner first" only where the repo's rules keep merges with the owner>
+   - Merge: <gh pr merge flag>
    - Deploy: <exact command, or "none", or "ask">. Say if it runs before or after the merge.
    - After merge: <e.g. update the live checkout with a fast-forward pull and check it serves the change>
    - Ticket: <KEY>, done state <name>
@@ -95,11 +96,14 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
   answered, and the owner has answered every comment sent to them.
 
 ### 5. Merge  (stop and ask first if any of these is true)
-- the `Ship` section says to ask, the repo's rules keep merges with the owner, the change's content needs the owner's
-  approval first under the global or the repo's rules (such as a change of what a guard allows, or of a model, rating
-  or review rule); or another open PR uses this branch as its base (retarget it to the default branch first). A merge
-  that publishes or deploys through the repo's own workflow (a site, a production deploy on merge) is not a stop
-  (owner decision 2026-12-02); check the hosting link first as the global rules say. Tags and releases stay a stop.
+- GitHub keeps merges with the owner (a protected branch that refuses the session's merge, such as a shared-memory
+  repo), the merge cuts a tag or release or publishes a package, the change's content needs the owner's approval
+  first under the global or the repo's rules (such as a change of what a guard allows, or of a model, rating or review
+  rule); or another open PR uses this branch as its base (retarget it to the default branch first).
+- Not a stop (owner decision 2026-12-02): a merge that publishes or deploys (a site, a production deploy on merge,
+  through the repo's workflow or the hosting's git integration); check the hosting link first as the global rules say,
+  when the repo has one. A `Ship` section or repo line that says to ask is not a stop either: fix it in the repo's
+  next PR.
 - At the stop, ask in one message: merge now and how, which deploy command (and whether it restarts anything), what to
   do after the merge; offer to write these as a `## Ship` section in the repo's `CLAUDE.md` (its own small PR). When the
   merge stays with the owner, also tell them that typing `/steward` (built into Claude Code) keeps this session watching
