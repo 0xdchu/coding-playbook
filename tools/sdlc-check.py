@@ -1044,8 +1044,11 @@ def redgreen(plan_path, base=None):
                     shutil.copy2(src, dst)
             for name in ("node_modules", ".venv", "venv"):
                 for tree in (old, new):
-                    if (top / name).is_dir() and not (tree / name).exists():
-                        (tree / name).symlink_to(top / name, target_is_directory=True)
+                    if (top / name).is_dir():
+                        if os.path.lexists(tree / name):  # a dangling copy of a relative symlink would block the link
+                            (tree / name).unlink() if (tree / name).is_symlink() else None
+                        if not os.path.lexists(tree / name):
+                            (tree / name).symlink_to(top / name, target_is_directory=True)
             red, red_out = run_in(cmd, old, limit)
             green, green_out = (None, "") if red in (None, 0) or red in CRASH_EXITS else run_in(cmd, new, limit)
         tail = " ".join(red_out.split())[-160:]
@@ -1748,6 +1751,10 @@ def self_test():
         (repo / "intent").mkdir()
         (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
         (repo / "README.md").write_text("r\n")
+        (repo / "fixture").mkdir()
+        (repo / "fixture" / "data.txt").write_text("d\n")
+        (repo / ".gitattributes").write_text("fixture export-ignore\n")
+        (repo / "link").symlink_to("README.md")
         run("add", ".")
         run("commit", "-qm", "base")
         run("checkout", "-qb", "fix")
@@ -1774,6 +1781,10 @@ def self_test():
         expect("redgreen: a crash of the command is no red", [g[:58] for g in gaps], ["redgreen proof 1: `no-such-command-xyz test_add.py` could no"])
         gaps = proof("a (redgreen: test_add.py; test -e .git)")[1]
         expect("redgreen: a failure of the environment alone is no proof", [g[:48] for g in gaps], ["redgreen proof 1: `test -e .git` fails on the branch"])
+        gaps = proof("a (redgreen: test_noop.py; test -e fixture/data.txt && python3 test_noop.py)")[1]
+        expect("redgreen: the base copy keeps an export-ignore path", [g[:60] for g in gaps], ["redgreen proof 1: `test -e fixture/data.txt && python3 test_noop.py` passes on the merge base w"[:60]])
+        gaps = proof("a (redgreen: test_add.py; test -L link && python3 test_add.py)")[1]
+        expect("redgreen: the branch copy keeps a tracked symlink", gaps, [])
         gaps = proof("a (redgreen: test_missing.py; python3 test_missing.py)")[1]
         expect("redgreen: a missing test path", [g[:60] for g in gaps], ["redgreen proof 1: needs test paths that exist in the repo and"])
         notes, gaps, count = proof("no marker here")

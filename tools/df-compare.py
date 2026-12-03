@@ -156,6 +156,13 @@ def pr_identity(subject, body):
     return None, None
 
 
+def reverts_pr(subject, number, title):
+    """A `Revert ...` subject names the PR by `#N` (not `#N` followed by more digits) or by its exact title."""
+    if not REVERT_SUBJECT.search(subject):
+        return False
+    return bool(re.search(rf"#{number}(?!\d)", subject) or (title and re.search(rf'^revert\s+"{re.escape(title)}(?: \(#\d+\))?"', subject, re.I)))
+
+
 def repo_prs(repo, span, today, seen):
     """One dict per merged PR of `span` (date, followed_fix, followed_revert, eligible). followed_revert: within
     FOLLOW_DAYS a commit `Revert ...` names the PR (`#N`, or its title). followed_fix is a heuristic and noisy: a
@@ -189,7 +196,7 @@ def repo_prs(repo, span, today, seen):
                 break
             if later["files"] & pr["files"]:
                 fix = fix or bool(REWORK_SUBJECT.search(later["subject"]))
-            if REVERT_SUBJECT.search(later["subject"]) and (re.search(rf"#{pr['number']}(?!\d)", later["subject"]) or (pr["title"] and re.search(rf'^revert\s+"{re.escape(pr["title"])}(?: \(#\d+\))?"', later["subject"], re.I))):
+            if reverts_pr(later["subject"], pr["number"], pr["title"]):
                 revert = True
         prs.append({"date": day, "followed_fix": fix, "followed_revert": revert, "eligible": horizon.date() <= today})
     return prs
@@ -417,7 +424,7 @@ def self_test():
         expect("follow-ups: a fix on the same file", [p["followed_fix"] for p in prs], [True, False, False, True, False])
         expect("follow-ups: a revert on the same file", [p["followed_revert"] for p in prs], [False, False, False, True, False])
         sm = follow_summary(prs)
-        expect("follow-ups: a longer title is not the same PR", re.search(r'^revert\s+"Add E(?: \(#\d+\))?"', 'Revert "Add Export (#9)"') is None, True)
+        expect("follow-ups: a longer title is not the same PR", (reverts_pr('Revert "Add Export (#9)"', "1", "Add E"), reverts_pr('Revert "Add E (#9)"', "1", "Add E"), reverts_pr("Revert x (#12)", "1", "T")), (False, True, False))
         expect("follow-ups: #12 in a revert is not #1", prs[0]["followed_revert"], False)
         expect("PR identity: a squash subject", pr_identity("Add A (#12)", ""), ("12", "Add A"))
         expect("PR identity: a merge commit takes its title from the body", pr_identity("Merge pull request #7 from x/y", "\nFix the thing\n"), ("7", "Fix the thing"))
