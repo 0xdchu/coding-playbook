@@ -4,6 +4,7 @@
     python3 tools/sdlc-check.py clarify <intent.md>
     python3 tools/sdlc-check.py converge <plan.md> [--base <ref>] [--checks]
     python3 tools/sdlc-check.py map <repo>
+    python3 tools/sdlc-check.py redgreen <plan.md> [--base <ref>]
     python3 tools/sdlc-check.py --self-test
 
 `clarify` fails while the intent still has a `[NEEDS CLARIFICATION: …]` marker, or its `## Open questions` section
@@ -42,6 +43,12 @@ and the plan's own files are not scanned. Each gap is one line:
     `- suppress: `<glob>` … <kind> …` whose glob matches the file, whose kinds include that kind, and whose own task
     contract covers the file; an approved one is the note `suppression approved: …`. Skips, deleted tests and removed
     assertions stay notes.
+(CPB-25) `converge` also checks a plan's optional `## Guardrails` section: one numbered entry per reviewer issue, each
+`<issue> -> `<path>`` (the path must exist) or `none: <reason>`; an empty entry, a missing path or a `none:` with no reason is a gap.
+`redgreen` proves a bug fix's test (CPB-25): each Proof item with `(redgreen: <test paths>; <command>)` is run in a
+scratch copy of the merge base with the branch's named test files laid over it (it must fail, and a crash of the command
+itself, exit 126 or 127, is no failure) and then in the work tree (it must pass); `SDLC_REDGREEN_TIMEOUT` seconds each
+(default 300). Exit 0: every item red then green; 1: a gap; 2: no such item, or the plan cannot be read.
 A plan with no `## Tasks` section has nothing to compare: it is reported and passes, so older plans stay valid.
 With `--checks`, and only once nothing else is missing, it also runs each distinct `check:` command of the tasks that
 are needed, through the shell at the work tree's top, in the plan's order (`SDLC_CHECK_TIMEOUT` seconds each, default
@@ -939,6 +946,113 @@ def evidence(plan_path, proof, result, top):
     return gaps
 
 
+REDGREEN_MARK = re.compile(r"\(\s*redgreen\s*:\s*([^;)]*?)\s*;\s*([^)]*?)\s*\)", re.I)
+CRASH_EXITS = (126, 127)
+
+
+def guardrails(text, top):
+    """Gaps in an optional `## Guardrails` section (CPB-25): each numbered entry names an existing path after `->` in
+    backticks, or says `none: <reason>`."""
+    lines = section(text, "Guardrails")
+    if lines is None:
+        return []
+    entries = numbered(lines, "Guardrails")
+    if not entries:
+        return ["`## Guardrails` has no numbered entries"]
+    gaps = []
+    for n in sorted(entries):
+        entry = entries[n]
+        path = re.search(r"->\s*`([^`]+)`", entry)
+        if path:
+            raw = path[1]
+            if Path(raw).is_absolute() or ".." in Path(raw).parts or not (top / raw).exists():
+                gaps.append(f"guardrail {n} names `{raw}`, which is not a path in the repo")
+        elif re.search(r"\bnone\s*:\s*\S", entry, re.I):
+            continue
+        elif re.search(r"\bnone\b", entry, re.I):
+            gaps.append(f"guardrail {n} says none with no reason (`none: <reason>`)")
+        else:
+            gaps.append(f"guardrail {n} names no rule, test or check (`-> `<path>``) and gives no `none: <reason>`")
+    return gaps
+
+
+def run_in(cmd, cwd, seconds):
+    """(exit code or None on a timeout, output) of a shell command in its own process group."""
+    proc = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            errors="replace", stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        output = proc.communicate(timeout=seconds)[0]
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return None, ""
+    return proc.returncode, output
+
+
+def redgreen(plan_path, base=None):
+    """(notes, gaps, count): each `(redgreen: <test paths>; <command>)` Proof item fails on the merge base with the
+    branch's test files laid over it and passes in the work tree."""
+    plan_path = Path(plan_path).resolve()
+    proof = numbered(section(plan_path.read_text(encoding="utf-8"), "Proof"), "Proof")
+    items = [(n, m[1].split(), m[2]) for n in sorted(proof) for m in REDGREEN_MARK.finditer(proof[n])]
+    if not items:
+        return ["no red-green proof in the plan"], [], 0
+    top = Path(git(plan_path.parent, "rev-parse", "--show-toplevel").strip()).resolve()
+    base, _ = changed_paths(top, base)
+    mb = git(top, "merge-base", base, "HEAD").strip()
+    try:
+        limit = max(1, int(os.environ.get("SDLC_REDGREEN_TIMEOUT", "300")))
+    except ValueError:
+        limit = 300
+    notes, gaps = [], []
+    for n, tests, cmd in items:
+        bad = [x for x in tests if Path(x).is_absolute() or ".." in Path(x).parts or not (top / x).exists()]
+        if not tests or not cmd or bad:
+            gaps.append(f"redgreen proof {n}: needs test paths that exist in the repo and a command ({', '.join(bad) or 'none given'})")
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp)
+            archive = subprocess.Popen(["git", "-C", str(top), "archive", "--format=tar", mb], stdout=subprocess.PIPE)
+            unpack = subprocess.run(["tar", "-x", "-C", str(old)], stdin=archive.stdout, capture_output=True)
+            archive.stdout.close()
+            if archive.wait() != 0 or unpack.returncode != 0:
+                gaps.append(f"redgreen proof {n}: could not copy the merge base {mb[:10]}")
+                continue
+            for x in tests:
+                src, dst = top / x, old / x
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if src.is_dir():
+                    shutil.copytree(src, dst, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(src, dst)
+            for name in ("node_modules", ".venv", "venv"):
+                if (top / name).is_dir() and not (old / name).exists():
+                    (old / name).symlink_to(top / name, target_is_directory=True)
+            red, red_out = run_in(cmd, old, limit)
+        tail = " ".join(red_out.split())[-160:]
+        if red is None:
+            gaps.append(f"redgreen proof {n}: `{cmd}` took over {limit} s on the merge base")
+        elif red in CRASH_EXITS:
+            gaps.append(f"redgreen proof {n}: `{cmd}` could not run on the merge base (exit {red}): {tail}")
+        elif red == 0:
+            gaps.append(f"redgreen proof {n}: `{cmd}` passes on the merge base with the branch's tests, so it does not show the bug")
+        else:
+            green, green_out = run_in(cmd, top, limit)
+            if green is None:
+                gaps.append(f"redgreen proof {n}: `{cmd}` took over {limit} s on the branch")
+            elif green != 0:
+                gaps.append(f"redgreen proof {n}: `{cmd}` fails on the branch (exit {green}): {' '.join(green_out.split())[-160:]}")
+            else:
+                notes.append(f"redgreen proof {n}: red on the merge base (exit {red}), green on the branch")
+    return notes, gaps, len(items)
+
+
 def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
     """(notes, gaps) for a plan file in a git work tree."""
     plan_path = Path(plan_path).resolve()
@@ -1002,6 +1116,7 @@ def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
     notes += more_notes
     gaps += more_gaps
     gaps += evidence(plan_path, proof, result, top)
+    gaps += guardrails(text, top)
     if not top.joinpath(*MAP_DIR).is_dir() and any(p.startswith("/".join(MAP_DIR) + "/") for p in paths):
         notes.append("map not checked: this branch deletes docs/map/")
     elif top.joinpath(*MAP_DIR).is_dir() and any(not (p in own or flow_of_intent(p)) for p in paths):
@@ -1611,6 +1726,60 @@ def self_test():
     if failures:
         print("FAIL: sdlc-check self-test\n  " + "\n  ".join(failures))
         return 1
+    # red-green proofs and guardrails (CPB-25), on a scratch repo: a buggy function on main, its fix and tests on a branch
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp)
+        run = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True)
+        run("init", "-q", "-b", "main")
+        run("config", "user.email", "t@example.com")
+        run("config", "user.name", "t")
+        (repo / "intent").mkdir()
+        (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+        (repo / "README.md").write_text("r\n")
+        run("add", ".")
+        run("commit", "-qm", "base")
+        run("checkout", "-qb", "fix")
+        (repo / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+        (repo / "test_add.py").write_text("from calc import add\nassert add(2, 3) == 5\n")
+        (repo / "test_noop.py").write_text("from calc import add\nassert add(0, 0) == 0\n")
+        (repo / "test_fail.py").write_text("from calc import add\nassert add(2, 3) == 6\n")
+        run("add", ".")
+        run("commit", "-qm", "fix")
+        plan = repo / "intent" / "x.plan.md"
+        tasks = "## Tasks\n### T1 (main) A\n- allow: `calc.py` `test_*.py`\n- check: `t`\n"
+
+        def proof(*items):
+            plan.write_text(tasks + "## Proof\n" + "".join(f"{i}. {s}\n" for i, s in enumerate(items, 1)) + "## Result\n")
+            return redgreen(plan, "main")
+
+        notes, gaps, count = proof("the fix (redgreen: test_add.py; python3 test_add.py)")
+        expect("redgreen: red on the base, green on the branch", (gaps, count, [n.split(":")[0] for n in notes]), ([], 1, ["redgreen proof 1"]))
+        gaps = proof("a (redgreen: test_noop.py; python3 test_noop.py)")[1]
+        expect("redgreen: a test that passes on the old code", [g[:60] for g in gaps], ["redgreen proof 1: `python3 test_noop.py` passes on the merge base w"])
+        gaps = proof("a (redgreen: test_fail.py; python3 test_fail.py)")[1]
+        expect("redgreen: a test that fails on the branch", [g[:62] for g in gaps], ["redgreen proof 1: `python3 test_fail.py` fails on the branch (exit"])
+        gaps = proof("a (redgreen: test_add.py; no-such-command-xyz test_add.py)")[1]
+        expect("redgreen: a crash of the command is no red", [g[:58] for g in gaps], ["redgreen proof 1: `no-such-command-xyz test_add.py` could no"])
+        gaps = proof("a (redgreen: test_missing.py; python3 test_missing.py)")[1]
+        expect("redgreen: a missing test path", [g[:60] for g in gaps], ["redgreen proof 1: needs test paths that exist in the repo and"])
+        notes, gaps, count = proof("no marker here")
+        expect("redgreen: no marker", (count, gaps), (0, []))
+        out = subprocess.run([sys.executable, __file__, "redgreen", str(plan), "--base", "main"], capture_output=True, text=True)
+        expect("redgreen: the command line, no marker is exit 2", out.returncode, 2)
+        proof("the fix (redgreen: test_add.py; python3 test_add.py)")
+        out = subprocess.run([sys.executable, __file__, "redgreen", str(plan), "--base", "main"], capture_output=True, text=True)
+        expect("redgreen: the command line, a pass is exit 0", (out.returncode, out.stdout.splitlines()[-1][:26]), (0, "PASS: redgreen " + str(plan)[:11]))
+        # guardrails
+        g = lambda body: (plan.write_text(tasks + "## Proof\n1. tests\n## Guardrails\n" + body + "## Result\n1. PASS\n"),
+                          [x for x in converge(plan, "main")[1] if x.startswith("guardrail") or "Guardrails" in x])[1]
+        expect("guardrails: a path that exists, and none with a reason", g("1. an issue -> `calc.py`\n2. none: a one-off typo\n"), [])
+        expect("guardrails: a missing path", g("1. an issue -> `nope.py`\n"), ["guardrail 1 names `nope.py`, which is not a path in the repo"])
+        expect("guardrails: none with no reason", g("1. none\n"), ["guardrail 1 says none with no reason (`none: <reason>`)"])
+        expect("guardrails: an entry with neither", g("1. we will be careful\n"),
+               ["guardrail 1 names no rule, test or check (`-> `<path>``) and gives no `none: <reason>`"])
+        expect("guardrails: a section with no entries", g("nothing\n"), ["`## Guardrails` has no numbered entries"])
+        plan.write_text(tasks + "## Proof\n1. tests\n## Result\n1. PASS\n")
+        expect("guardrails: no section, no gap", [x for x in converge(plan, "main")[1] if "uardrail" in x], [])
     print("PASS: sdlc-check self-test (clarify with Coverage and flows, the task parser and its refusals, converge with tracing "
           "and --checks on a scratch repo, the map check and converge on a repo with docs/map/)")
     return 0
@@ -1958,6 +2127,8 @@ def main(argv):
         return self_test()
     if len(argv) == 2 and argv[0] in ("clarify", "map"):
         cmd = argv[0]
+    elif argv[:1] == ["redgreen"] and len(argv) in (2, 4) and not argv[1].startswith("--") and (len(argv) == 2 or argv[2] == "--base"):
+        cmd, base = "redgreen", argv[3] if len(argv) == 4 else None
     elif argv[:1] == ["converge"] and len(argv) >= 2 and not argv[1].startswith("--"):
         cmd, base, checks, rest = "converge", None, False, argv[2:]
         while rest:
@@ -1983,6 +2154,11 @@ def main(argv):
                 notes, gaps = [], [f"no docs/map/ in {argv[1]}"]
             else:
                 notes, gaps = check_map(argv[1], tool)
+        elif cmd == "redgreen":
+            notes, gaps, count = redgreen(argv[1], base)
+            if not count:
+                print(notes[0])
+                return 2
         else:
             notes, gaps = converge(argv[1], base, checks)
     except (Malformed, OSError, UnicodeDecodeError) as e:

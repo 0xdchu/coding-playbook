@@ -6,7 +6,7 @@ One row per job. `maint/check.py` fails when a file under `rules/`, `hooks/`, `t
 | Job | Path |
 |---|---|
 | Write a builder's task contract (its own worktree, or the main checkout) | `tools/dispatch.py` |
-| Check an intent (`clarify`), a plan against its branch (`converge`), a repo's map (`map`) | `tools/sdlc-check.py` |
+| Check an intent (`clarify`), a plan against its branch (`converge`), a repo's map (`map`), a bug fix's red-green proof (`redgreen`) | `tools/sdlc-check.py` |
 | Start, hold, pass, fail, ask, stop or resume a one-prompt run | `tools/loop.py` |
 | Move or comment on a Plane ticket | `tools/plane.py` |
 | Draw a plan's progress diagram | `tools/progress-diagram.py` |

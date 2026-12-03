@@ -43,6 +43,14 @@
       "rework_share": 0.13,
       "revert_rate": 0.0052,
       "prs_per_30_days": 457
+    },
+    "after_merge_7_days": {
+      "merged_prs": 381,
+      "eligible_prs": 381,
+      "followed_by_possible_fix": 127,
+      "followed_by_revert": 0,
+      "possible_fix_share": 0.3333,
+      "revert_share": 0.0
     }
   },
   "after": {
@@ -78,6 +86,14 @@
       "rework_share": 0.14,
       "revert_rate": 0.0055,
       "prs_per_30_days": 781
+    },
+    "after_merge_7_days": {
+      "merged_prs": 547,
+      "eligible_prs": 433,
+      "followed_by_possible_fix": 222,
+      "followed_by_revert": 0,
+      "possible_fix_share": 0.5127,
+      "revert_share": 0.0
     }
   },
   "cross_project_after": {
@@ -107,5 +123,16 @@
       "owner_messages": 49,
       "owner_messages_per_pr": 0.8
     }
+  },
+  "last_200_eligible_prs": {
+    "merged_prs": 200,
+    "eligible_prs": 200,
+    "followed_by_possible_fix": 111,
+    "followed_by_revert": 0,
+    "possible_fix_share": 0.555,
+    "revert_share": 0.0,
+    "line": 0.005,
+    "within_line": true,
+    "enough_prs": true
   }
 }

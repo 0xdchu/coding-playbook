@@ -18,7 +18,7 @@ typed. Day-to-day work uses `/handoff`.
 
 1. `~/.claude/CLAUDE.md`: the GitHub account rules, the issue tracker, HARD/MEDIUM/EASY rating.
    Apply them; do not copy them into the repo.
-2. [project-CLAUDE.md](project-CLAUDE.md): the template for step 3. This is the only copy; edit it here.
+2. [project-CLAUDE.md](project-CLAUDE.md): the template for step 3. This is the only copy; edit it here. Its `## Boundaries` section is filled from [boundaries.md](boundaries.md) (a module-boundary check for the repo's stack, run in Verify).
 3. [context-config.md](context-config.md): open it at step 4.
 
 ## Steps

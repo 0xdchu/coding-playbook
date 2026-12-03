@@ -164,6 +164,8 @@ The repo's normal rules apply (one logical unit at a time; a worktree if tasks r
 
 ## Phase 4: Verify
 
+A bug fix proves itself red then green (CPB-25): a Proof item ends with the marker `(redgreen: <test paths>; <command>)` (test files, a semicolon, the command, no closing parenthesis inside it), and `python3 <coding-playbook>/tools/sdlc-check.py redgreen <plan>` runs the command on a scratch copy of the merge base with the branch's test files laid over it (it must fail) and then on the branch (it must pass). A reviewer FAIL leaves a rule behind: the plan gets a `## Guardrails` section with one numbered entry per issue, `<issue> -> `<path of the test, lint rule or check that now stops it>`` or `none: <reason>`, and `converge` fails when a named path does not exist.
+
 A Proof item that needs the app running (a screen, a user flow, an API) is run with the `runtime-verify` skill, and its line ends with `(evidence: <path>)`, the folder under `evidence/` the run wrote; `converge` fails when a PASS item's evidence is missing, and for an intent dated 2026-12-03 or later whose UI states bullet is not `N/A` it fails when no Proof item names evidence (CPB-24).
 
 Run exactly the **Proof** items in the plan, and fill `## Result`: one numbered item per Proof item, beginning `PASS`, `FAIL` or `not run: <reason>`. Then run
