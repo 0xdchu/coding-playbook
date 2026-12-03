@@ -1,4 +1,4 @@
-status: verified # draft → planned → building → verified
+status: shipped (PR #63)
 
 # Plan: dark factory batch 5 (CPB-28)
 
