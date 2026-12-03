@@ -1,5 +1,5 @@
 ---
-status: approved
+status: shipped (PR #69)
 ---
 # Dark factory batch 8: each fix counted once
 
