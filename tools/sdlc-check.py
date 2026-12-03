@@ -1901,6 +1901,8 @@ def self_test():
         expect("oracle: a bad ignore pattern", [g.startswith("oracle proof 1: the ignore pattern is not a regex (unterminated") for g in gaps], [True])
         gaps = oracle_gaps("a (oracle: cd . ; python3 -c 'print(2)')", "b (oracle: cd .; python3 -c 'print(3)')")
         expect("oracle: a semicolon and parentheses in a command, two items read", (gaps[1], gaps[2], len(gaps[0])), ([], 2, 2))
+        notes, gaps, count = oracle_gaps("a (oracle: echo $(echo 1))")
+        expect("oracle: a parenthesis outside quotes is balanced", (gaps, len(notes)), ([], 1))
         gaps = oracle_gaps("a (oracle: python3 -c 'print(1)'")[1]
         expect("oracle: an unclosed marker is a gap", [g.startswith("oracle proof 1: an `oracle:` marker has no closing") for g in gaps], [True])
         gaps = oracle_gaps("a (oracle: true)")[1]

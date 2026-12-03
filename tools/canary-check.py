@@ -13,6 +13,8 @@ command (the Deploy section of its CLAUDE.md); this tool never rolls back.
 Standard library only.
 """
 import http.client
+import math
+import re
 import socket
 import sys
 import threading
@@ -23,7 +25,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
-def probe(url, text, timeout, deadline):
+def probe_once(url, text, timeout, deadline):
     """(healthy, one-line report) for one try; the whole read ends at `deadline` (time.monotonic())."""
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "canary-check"}), timeout=timeout) as r:
@@ -48,17 +50,27 @@ def probe(url, text, timeout, deadline):
     return True, f"status {status}" + (", text found" if text is not None else "")
 
 
+def probe(url, text, timeout, deadline):
+    """probe_once in a thread that is given up on at the deadline, so a drip-fed answer cannot outlast the limit."""
+    box = []
+    worker = threading.Thread(target=lambda: box.append(probe_once(url, text, timeout, deadline)), daemon=True)
+    worker.start()
+    worker.join(max(0.05, deadline - time.monotonic()))
+    return box[0] if box else (False, "no complete answer before the time limit")
+
+
 def valid_url(url):
     try:
         parts = urllib.parse.urlsplit(url)
-        return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+        parts.port  # raises ValueError for a port that is not a number
+        return parts.scheme.lower() in ("http", "https") and bool(parts.hostname) and re.fullmatch(r"[A-Za-z0-9._\-]+|[0-9A-Fa-f:.]+", parts.hostname) is not None
     except ValueError:
         return False
 
 
 def check(url, text=None, tries=10, wait=6.0, timeout=10.0, limit=60.0, sleep=time.sleep):
     """(exit code, lines). The whole check, waits included, ends after `limit` seconds."""
-    if not valid_url(url) or tries < 1 or wait < 0 or timeout <= 0 or limit <= 0:
+    if not valid_url(url) or tries < 1 or not all(math.isfinite(x) for x in (wait, timeout, limit)) or wait < 0 or timeout <= 0 or limit <= 0:
         return 2, ["usage: canary-check.py <http(s) url> [--expect-text TEXT] [--tries N>=1] [--wait S>=0] [--timeout S>0] [--limit S>0]"]
     end = time.monotonic() + limit
     lines = []
@@ -107,6 +119,17 @@ def self_test():
             elif self.path == "/flaky":
                 calls["n"] += 1
                 body, code = (b"hello", 200) if calls["n"] >= 3 else (b"down", 503)
+            elif self.path == "/drip":
+                self.send_response(200)
+                self.end_headers()
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b"x" * 40)
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                except OSError:
+                    pass
+                return
             elif self.path == "/slow":
                 time.sleep(2)
                 body, code = b"hello", 200
@@ -167,7 +190,11 @@ def self_test():
     raw.close()
     started = time.monotonic()
     expect("the whole check ends at its limit", (check(base + "/500", None, tries=50, wait=0.3, limit=1.0)[0], time.monotonic() - started < 3), (1, True))
+    started = time.monotonic()
+    expect("a drip-fed answer ends at the limit", (check(base + "/drip", None, tries=1, timeout=1, limit=1.5)[0], time.monotonic() - started < 4), (1, True))
     expect("an address with no host is exit 2", (check("https://")[0], check("http://[::1")[0]), (2, 2))
+    expect("a space in the host and a bad port are exit 2", (check("http://exa mple.com/")[0], check("http://127.0.0.1:8a/")[0]), (2, 2))
+    expect("nan is exit 2", (check(base, wait=float("nan"))[0], check(base, limit=float("nan"))[0]), (2, 2))
     server.shutdown()
     server.server_close()
     expect("a refused connection fails", check(base + "/ok", None, tries=2, timeout=1, **fast)[0], 1)

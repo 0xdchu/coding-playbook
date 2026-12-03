@@ -49,9 +49,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 957,
+          "line": 969,
           "label": "main",
-          "end_line": 959
+          "end_line": 971
         }
       ]
     }

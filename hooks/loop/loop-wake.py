@@ -342,7 +342,6 @@ def consider(hook, session, dry):
         pass
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ledger_update(budget, day)  # reserved now, so a second wake in this tick or a child killed early cannot pass the cap
-    notice_check(False)  # the reservation may have crossed 80 %
     seconds = DEFAULT_HOURS * 3600
     if isinstance(deadline, str) and deadline:
         try:
@@ -360,6 +359,7 @@ def consider(hook, session, dry):
         ledger_update(-budget, day)
         return (f"{label}: bound to {new[:8]}, but systemd-run failed ({out.stderr.strip()[:200]}); "
                 f"it is woken again from {source[:8]} after {QUIET_MIN:g} quiet minutes")
+    notice_check(False)  # the reservation may have crossed 80 %; only a wake that started counts
     comment(run, f"1prompt run woken (wake {n} of {WAKE_LIMIT}, ${budget:.2f} budget): its session was quiet "
                  f"{quiet:.0f} min, so a headless session was started. `loop.py stop` in the repo ends the run.")
     return f"{label}: woken as session {new[:8]} (wake {n} of {WAKE_LIMIT}, ${budget:.2f} budget)"
@@ -729,6 +729,18 @@ sys.exit(subprocess.run(args[args.index("--") + 1:], cwd=cwd).returncode)
         (runs_dir / ".wake-notice").unlink(missing_ok=True)
         (runs_dir / ".wake-spend.json").unlink(missing_ok=True)
         calls.unlink(missing_ok=True)
+        # the reservation crosses the line: the wake's own comment carries the notice
+        setup()
+        comments.unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").write_text(json.dumps({datetime.now(timezone.utc).strftime("%Y-%m-%d"): 31.0}))
+        out = tick_(FAKE_CLAUDE_OUT=json.dumps({"total_cost_usd": 19.0, "is_error": False, "subtype": "success"}))  # the fake runs the session at once, so the settled cost stands for the reservation
+        first = lines(comments)[0] if lines(comments) else ""
+        if "at 100% of its $50 cap" not in first or "woken as session" not in out:
+            failures.append(f"the wake whose reservation crossed 80 % did not carry the notice: {out!r} {first!r}")
+        (runs_dir / ".wake-notice").unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+
         # printed on one tick, carried by the comment of a later one (no second print)
         setup()
         os.utime(project / f"{old}.jsonl", None)  # a fresh transcript: nothing is woken, the notice still prints

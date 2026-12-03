@@ -240,9 +240,9 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 2287,
+          "line": 2289,
           "label": "main",
-          "end_line": 2289
+          "end_line": 2291
         },
         {
           "path": "tools/sdlc-check.py",
@@ -309,9 +309,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 957,
+          "line": 969,
           "label": "main",
-          "end_line": 959
+          "end_line": 971
         },
         {
           "path": "hooks/loop/loop-wake.py",
