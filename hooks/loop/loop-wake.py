@@ -205,10 +205,10 @@ def allowed_paths(top):
     cwd = Path(str(top))
     paths = [cwd]
     try:
-        common = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        common = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--git-common-dir"],  # relative to cwd on old git: joined below
                                 capture_output=True, text=True, timeout=10).stdout.strip()
         if common:
-            paths.append(Path(common))
+            paths.append(cwd / common)  # an absolute `common` stays itself
     except (OSError, subprocess.TimeoutExpired):
         pass
     paths += [claude_dir(), Path.home() / ".claude.json", Path.home() / ".cache"]
@@ -838,19 +838,32 @@ sys.exit(code)
             failures.append(f"the woken session did not run in the sandbox (a probe, then the session) with the allowed places: {out!r} {records}")
         if str(repo / ".git") not in binds:
             failures.append(f"the repo's git folder is not writable in the sandbox: {binds}")
+        def scratch_outside_tmp():
+            """A new folder that is not under /tmp (the sandbox empties it), where this process may write: /var/tmp, else
+            the real ~/.cache (a woken session may run this very test, with /var/tmp read-only). None: those cases are skipped."""
+            for base in ("/var/tmp", str(Path.home() / ".cache")):
+                try:
+                    if os.path.isdir(base):
+                        return Path(tempfile.mkdtemp(dir=base, prefix="loop-wake-test-"))
+                except OSError:
+                    continue
+            return None
+
         # the allowed tree is the run's `top`, not the transcript's folder
         setup()
         transcript_file = project / f"{old}.jsonl"
-        elsewhere = Path(tempfile.mkdtemp(dir="/var/tmp")) if os.path.isdir("/var/tmp") else home / "elsewhere"  # outside /tmp, which the sandbox empties
-        elsewhere.mkdir(exist_ok=True)
-        transcript_file.write_text(json.dumps({"type": "user", "cwd": str(elsewhere)}) + "\n" + json.dumps({"type": "assistant", "message": {"model": "claude-haiku-5-5"}}) + "\n")
-        os.utime(transcript_file, (time.time() - 7200, time.time() - 7200))
-        (tmp / "bwrap.jsonl").unlink(missing_ok=True)
-        out = tick_()
-        binds = [r[j + 1] for r in (json.loads(x) for x in lines(tmp / "bwrap.jsonl")) for j, x in enumerate(r) if x == "--bind"]
-        if "woken as session" not in out or str(elsewhere) in binds or str(tmp) in binds or str(repo) not in binds:
-            failures.append(f"a session whose transcript folder is not the run's work tree got another tree writable: {out!r} {binds}")
-        shutil.rmtree(elsewhere, ignore_errors=True)
+        elsewhere = scratch_outside_tmp()
+        if elsewhere is None:
+            print("note: sandbox self-test: no writable folder outside /tmp, the transcript-folder case is not run")
+        else:
+          transcript_file.write_text(json.dumps({"type": "user", "cwd": str(elsewhere)}) + "\n" + json.dumps({"type": "assistant", "message": {"model": "claude-haiku-5-5"}}) + "\n")
+          os.utime(transcript_file, (time.time() - 7200, time.time() - 7200))
+          (tmp / "bwrap.jsonl").unlink(missing_ok=True)
+          out = tick_()
+          binds = [r[j + 1] for r in (json.loads(x) for x in lines(tmp / "bwrap.jsonl")) for j, x in enumerate(r) if x == "--bind"]
+          if "woken as session" not in out or str(elsewhere) in binds or str(tmp) in binds or str(repo) not in binds:
+              failures.append(f"a session whose transcript folder is not the run's work tree got another tree writable: {out!r} {binds}")
+          shutil.rmtree(elsewhere, ignore_errors=True)
         setup(top=str(tmp / "gone"))
         expect_no_wake("a run whose work tree is gone", has="work tree is gone")
         if str(tmp).startswith("/tmp/"):  # the sandbox's /tmp is empty: a session folder there would vanish
@@ -860,8 +873,8 @@ sys.exit(code)
             expect_no_wake("a session folder under /tmp outside the work tree", has="under /tmp")
         setup()
         expect_no_wake("a /tmp that is visible in the sandbox", has="/tmp is visible", FAKE_TMP_VISIBLE="1")
-        if os.path.isdir("/var/tmp"):  # the probe's /tmp marker must not follow TMPDIR (macOS, or a set one)
-            other = tempfile.mkdtemp(dir="/var/tmp")
+        other = scratch_outside_tmp()  # the probe's /tmp marker must not follow TMPDIR (macOS, or a set one)
+        if other is not None:
             setup()
             out = tick_(TMPDIR=other)
             shutil.rmtree(other, ignore_errors=True)
@@ -877,6 +890,12 @@ sys.exit(code)
         out = subprocess.run([sys.executable, __file__, "sandbox-probe"], env=env, cwd=home, capture_output=True, text=True)
         if out.returncode != 1 or "too broad" not in out.stdout:
             failures.append(f"a work tree that holds the home folder passed the probe: {out.stdout}{out.stderr}")
+        setup()
+        (tmp / "units.jsonl").unlink(missing_ok=True)
+        tick_(LOOP_WAKE_BWRAP=str(bin_ / "bwrap"))
+        unit = json.loads((tmp / "units.jsonl").read_text().splitlines()[0]) if (tmp / "units.jsonl").exists() else []
+        if f"--setenv=LOOP_WAKE_BWRAP={bin_ / 'bwrap'}" not in unit or "--setenv=LOOP_WAKE_SANDBOX=on" not in unit:
+            failures.append(f"the unit was not given the sandbox settings: {unit}")
         setup()
         out = expect_no_wake("a sandbox that fails its probe", has="the sandbox cannot be proven", FAKE_BWRAP_FAIL="1")
         if (home / ".claude" / "1prompt-runs" / ".wake-spend.json").exists():
@@ -900,8 +919,14 @@ sys.exit(code)
         real_path = os.pathsep.join(x for x in os.environ.get("PATH", "").split(os.pathsep) if x != str(bin_))
         real = shutil.which("bwrap", path=real_path)
         if real and subprocess.run([real, "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
-            probe = subprocess.run([sys.executable, __file__, "sandbox-probe"], env={**env, "PATH": real_path}, cwd=repo,
-                                   capture_output=True, text=True, timeout=60)
+            real_home = scratch_outside_tmp()  # not under /tmp, so only a read-only root can refuse the outside write
+            (real_home or home).joinpath(".claude").mkdir(exist_ok=True)
+            probe = subprocess.run([sys.executable, __file__, "sandbox-probe"], env={**env, "PATH": real_path, "HOME": str(real_home or home)},
+                                   cwd=repo, capture_output=True, text=True, timeout=60)
+            if real_home is not None:
+                if list(real_home.glob(".loop-wake-probe-out-*")) or list((real_home / ".claude").glob(".sandbox-probe-in-*")):
+                    failures.append("the probe left its scratch folders (real home)")
+                shutil.rmtree(real_home, ignore_errors=True)
             if probe.returncode != 0 or "PASS: sandbox-probe" not in probe.stdout:
                 failures.append(f"the real sandbox probe failed: {probe.stdout}{probe.stderr}")
             if list(home.glob(".loop-wake-probe-out-*")) or list((home / ".claude").glob(".sandbox-probe-in-*")):
