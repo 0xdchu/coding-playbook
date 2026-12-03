@@ -1,5 +1,5 @@
 ---
-status: planned   # owner, 2026-12-03: "tiếp tục batch 3" (one-prompt run)
+status: shipped (PR #59)
 ---
 # Dark factory batch 3: oracle comparison, canary check, kill switch
 
