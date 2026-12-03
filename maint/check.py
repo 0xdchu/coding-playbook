@@ -90,7 +90,7 @@ failures = []
 # order of the output does not depend on which finishes first. maint/switch-model.py's self-test runs this file in scratch
 # copies with SWITCH_MODEL_SELF_TEST set: a copy differs from this tree only in the files a model switch edits, so there
 # the script self-tests (same code, already run by the outer run) are skipped and the file and consistency checks run.
-SELF_TESTS = [("maint/switch-model.py", False, None), ("tools/df-compare.py", False, None), ("tools/sdlc-check.py", False, None), ("hooks/loop/loop-stop.py", False, 600),
+SELF_TESTS = [("maint/switch-model.py", False, None), ("tools/df-compare.py", False, None), ("tools/sdlc-check.py", False, None), ("tools/canary-check.py", False, None), ("hooks/loop/loop-stop.py", False, 600),
               ("hooks/graph/graph-hook.py", False, 600), ("hooks/gates/session-gates.py", False, None), ("tools/plane.py", False, None), ("hooks/1prompt/agent-guard.py", True, None),
               ("tools/dispatch.py", False, None), ("tools/loop.py", False, 600), ("hooks/loop/loop-wake.py", False, 600), ("hooks/saveit/saveit-hook.py", False, None),
               ("tools/progress-diagram.py", False, None), ("hooks/edit-lint/edit-lint.py", False, 300),
@@ -336,6 +336,7 @@ elif len({choice.group(1), entry.group(1), model_label(example.group(1)), model_
 self_test("tools/dispatch.py")  # the builder dispatch helper (APS-46): worktree and task contract
 self_test("tools/sdlc-check.py")
 self_test("tools/df-compare.py")
+self_test("tools/canary-check.py")  # the post-deploy health check (CPB-26)
 if not IN_SWITCH_COPY:  # the CI workflow (CPB-24): on every PR and push, runs this file
     workflow = ROOT / ".github" / "workflows" / "check.yml"
     text = workflow.read_text(encoding="utf-8") if workflow.is_file() else ""

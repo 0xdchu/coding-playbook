@@ -240,18 +240,18 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 2149,
+          "line": 2289,
           "label": "main",
-          "end_line": 2151
+          "end_line": 2291
         },
         {
           "path": "tools/sdlc-check.py",
-          "line": 1071,
+          "line": 1173,
           "label": "def converge"
         },
         {
           "path": "tools/sdlc-check.py",
-          "line": 170,
+          "line": 173,
           "label": "def parse_tasks"
         }
       ],
@@ -309,13 +309,13 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 828,
+          "line": 969,
           "label": "main",
-          "end_line": 830
+          "end_line": 971
         },
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 377,
+          "line": 435,
           "label": "claude"
         }
       ],
