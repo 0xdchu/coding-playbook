@@ -1,5 +1,5 @@
 ---
-status: planned   # owner, 2026-12-03: "tiếp tục batch 5" (one-prompt run)
+status: shipped (PR #63)
 ---
 # Dark factory batch 5: lead time and the verification share of spend
 
