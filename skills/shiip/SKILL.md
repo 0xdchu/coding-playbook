@@ -45,7 +45,8 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
 
 ### 1. Gate
 - Do: run the repo's whole Verify on this branch, not only the part that changed. Image or UI output changed: render and
-  look at it (real data or a mock of it), at the sizes that matter.
+  look at it (real data or a mock of it), at the sizes that matter. A plan with a red-green Proof item (a bug fix,
+  CPB-25): run `sdlc-check.py redgreen <plan>` too; a pass means the test fails on the old code and passes on this branch.
 - Done when: all green. Any failure: stop and report with the output. A check not run is written "not run: <reason>";
   an owner-only item the owner says they did is written "checked by the owner".
 
@@ -170,6 +171,7 @@ serves the change (or the deploy is explicitly "not run"), the ticket is in its 
 
 | Date | What happened | What changed |
 |---|---|---|
+| 03/12/2026 | CPB-25: step 1 also runs `sdlc-check.py redgreen` for a plan with a red-green Proof item | Not yet run once by a fresh agent on a scratch repo (not run: owner asked for a full run in one go) |
 | 03/12/2026 | CPB-24: step 4 asks for the plan's Result lines and the evidence in the PR body and stops a UI change that has none | Not yet run once by a fresh agent on a scratch repo (not run: owner asked for the whole run in one go) |
 | 02/12/2026 | Owner decision (CPB-22): merge on its own also when the merge publishes or deploys. Dry-run trial by a fresh agent on five cases (CI deploy with and without `## Ship`, a manual `vercel --prod`, a tag and release, a repo line keeping merges with the owner): the first four were decided as meant; the fifth still stopped, and the hosting-link check for a repo with no link was a guess | Step 5 and Read-first follow the global override of a repo's ask line (fixed in that repo's next PR); a merge that cuts a release or publishes a package still stops; the hosting-link check applies when the repo has one |
 | 26/11/2026 | Dry-run trial of v5 by a fresh agent on a scratch repo (no remote): the five CI and comment cases were decided as meant. Guesses left: the ticket key from the branch name, which Verify wins when `## Ship` and `## Verify` both exist, the main checkout being the task worktree in step 7, a CI fix at EASY | A CI or comment fix is rated again with the whole diff and reviewed as that rating asks; review fixes: comments read late and again before merge, `CHANGES_REQUESTED`, a long CI watch, owner-approval content is a merge stop; the other guesses are left for the next real run |

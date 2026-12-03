@@ -37,6 +37,9 @@ These commands are the default checks of a builder's task contract (`dispatch.py
 - <Git: account, author, branch naming, commit format, PR policy; merges: on its own once Verify and review passed, also a merge that publishes or deploys (say what a merge to main publishes)>
 - <Issue tracker: where items live, language>
 
+## Boundaries
+- <The layers and which may import which, one line each ("UI never imports infra"). Each one is enforced by a check listed in Verify, from `boundaries.md` in the starter-kit skill (import-linter, dependency-cruiser or a grep script); a rule with no check is wishful. Delete the section only for a repo with a single module.>
+
 ## Read when
 - <Docs for one module, read only when a task touches it: "Touching `<path>`: read `docs/<module>.md` first". Not `@imports`: those load at launch and save nothing. Delete the section when there are none.>
 

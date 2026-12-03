@@ -135,6 +135,81 @@ def repo_period(repo, span, seen_commits=None):
             "active_days": len({d for d, _ in commits})}
 
 
+FOLLOW_DAYS = 7
+LAST_N = 200
+REVERT_LINE = 0.005
+
+
+RECORD = re.compile(r"^(\w+)\t([^\t]+)\t([^\t]*)\t\x01(.*?)\x01\n?(.*)$", re.S)
+
+
+def pr_identity(subject, body):
+    """(number, title) of a merged PR from its commit: a squash subject `Title (#N)` or a merge `Merge pull request #N`
+    whose title is the first line of the body; (None, None) when the commit is no PR."""
+    m = re.search(r"\(#(\d+)\)\s*$", subject)
+    if m:
+        return m[1], subject[: m.start()].strip()
+    m = re.match(r"Merge pull request #(\d+)", subject)
+    if m:
+        first = next((x.strip() for x in body.splitlines() if x.strip()), "")
+        return m[1], first
+    return None, None
+
+
+def reverts_pr(subject, number, title):
+    """A `Revert ...` subject names the PR by `#N` (not `#N` followed by more digits) or by its exact title."""
+    if not REVERT_SUBJECT.search(subject):
+        return False
+    return bool(re.search(rf"#{number}(?!\d)", subject) or (title and re.search(rf'^revert\s+"{re.escape(title)}(?: \(#\d+\))?"', subject, re.I)))
+
+
+def repo_prs(repo, span, today, seen):
+    """One dict per merged PR of `span` (date, followed_fix, followed_revert, eligible). followed_revert: within
+    FOLLOW_DAYS a commit `Revert ...` names the PR (`#N`, or its title). followed_fix is a heuristic and noisy: a
+    commit whose subject says fix or revert changes a file the PR changed. A PR younger than FOLLOW_DAYS at `today` is
+    not eligible. A commit in `seen` is not read again."""
+    until = f"--until={(dt.date.fromisoformat(span[1]) + dt.timedelta(days=FOLLOW_DAYS)).isoformat()}T23:59:59Z"
+    since, fmt = f"--since={span[0]}T00:00:00Z", "--format=%x02%H%x09%aI%x09%s%x09%x01%b%x01"
+    commits = []
+    for args in (("--all", "--no-merges"), ("--first-parent", "-m", "--merges")):  # commits, and the PRs merged by a merge commit
+        for record in git(repo, "log", *args, since, until, "--name-only", fmt).split("\x02"):
+            m = RECORD.match(record)
+            if not m:
+                continue
+            _, when, subject, body, files = m.groups()
+            if (when, subject) in seen:
+                continue
+            seen.add((when, subject))
+            number, title = pr_identity(subject, body)
+            commits.append({"when": dt.datetime.fromisoformat(when), "subject": subject, "number": number, "title": title,
+                            "files": {f.strip() for f in files.splitlines() if f.strip()}})
+    commits.sort(key=lambda c: c["when"])
+    prs = []
+    for i, pr in enumerate(commits):
+        day = pr["when"].date().isoformat()
+        if pr["number"] is None or not in_span(day, span):
+            continue
+        horizon = pr["when"] + dt.timedelta(days=FOLLOW_DAYS)
+        fix = revert = False
+        for later in commits[i + 1:]:
+            if later["when"] > horizon:
+                break
+            if later["files"] & pr["files"]:
+                fix = fix or bool(REWORK_SUBJECT.search(later["subject"]))
+            if reverts_pr(later["subject"], pr["number"], pr["title"]):
+                revert = True
+        prs.append({"date": day, "followed_fix": fix, "followed_revert": revert, "eligible": horizon.date() <= today})
+    return prs
+
+
+def follow_summary(prs):
+    eligible = [p for p in prs if p["eligible"]]
+    fixed, reverted = sum(p["followed_fix"] for p in eligible), sum(p["followed_revert"] for p in eligible)
+    return {"merged_prs": len(prs), "reverted_before_eligible": sum(p["followed_revert"] for p in prs if not p["eligible"]), "eligible_prs": len(eligible), "followed_by_possible_fix": fixed, "followed_by_revert": reverted,
+            "possible_fix_share": round(fixed / len(eligible), 4) if eligible else None,
+            "revert_share": round(reverted / len(eligible), 4) if eligible else None}
+
+
 def intent_count(repo):
     folder = Path(repo) / "intent"
     return len([p for p in folder.glob("*.md") if not p.name.endswith(".plan.md")]) if folder.is_dir() else 0
@@ -168,7 +243,8 @@ def cost_by_day(span, cost_tool):
     return {"days_with_data": len(usd), "usd_total": round(sum(usd)), "usd_per_day": round(sum(usd) / len(usd)) if usd else None}
 
 
-def compute(roots, hil_path, before, after, cost_tool):
+def compute(roots, hil_path, before, after, cost_tool, today=None):
+    today = today or dt.datetime.now(dt.timezone.utc).date()
     rows = load_hil(hil_path)
     repos = find_repos(roots)
     result = {"periods": {"before": before, "after": after}, "repos_scanned": len(repos)}
@@ -184,8 +260,10 @@ def compute(roots, hil_path, before, after, cost_tool):
         log["owner_minutes_in_scanned_repos"] = in_repos["owner_minutes_estimated"]
         log["messages_per_merged_pr"] = round(in_repos["messages"] / prs, 2) if prs else None
         log["owner_minutes_per_merged_pr"] = round(in_repos["owner_minutes_estimated"] / prs, 2) if prs else None
+        seen_follow = set()
+        follow = follow_summary([p for r in repos for p in repo_prs(r, span, today, seen_follow)])
         result[name] = {"owner_log": log, "cost": cost_by_day(span, cost_tool),
-                        "git": rates(t, max(1, sum(p["active_days"] for p in per)), days_in(span))}
+                        "git": rates(t, max(1, sum(p["active_days"] for p in per)), days_in(span)), "after_merge_7_days": follow}
     groups = {"chain": [], "plain": []}
     seen_after = set()
     for r in repos:
@@ -207,6 +285,14 @@ def compute(roots, hil_path, before, after, cost_tool):
                    "owner_messages_per_pr": round(owner / t["prs"], 1) if t.get("prs") else None})
         cross[g] = t2
     result["cross_project_after"] = cross
+    seen_all = set()
+    every = sorted((p for r in repos for p in repo_prs(r, (before[0], today.isoformat()), today, seen_all) if p["eligible"]), key=lambda p: p["date"])
+    last = follow_summary(every[-LAST_N:])
+    last.pop("reverted_before_eligible")  # every PR here is eligible
+    last["line"] = REVERT_LINE
+    last["within_line"] = None if last["revert_share"] is None or len(every) < LAST_N else last["revert_share"] <= REVERT_LINE
+    last["enough_prs"] = len(every) >= LAST_N
+    result["last_200_eligible_prs"] = last
     return result
 
 
@@ -230,11 +316,19 @@ def markdown(r):
              row("Merged PRs per active repo-day", lambda x: x["git"]["prs_per_active_day"]),
              row("Rework share (fix or revert commits)", lambda x: x["git"]["rework_share"]),
              row("Revert rate (commits starting `Revert` per merged PR)", lambda x: x["git"]["revert_rate"]),
-             row("Merged PRs per 30 days", lambda x: x["git"]["prs_per_30_days"]), "",
+             row("Merged PRs per 30 days", lambda x: x["git"]["prs_per_30_days"]),
+             row("PRs followed within 7 days by a fix or revert on the same files (noisy heuristic)", lambda x: x["after_merge_7_days"]["possible_fix_share"]),
+             row("PRs reverted within 7 days (a `Revert` commit names the PR)", lambda x: x["after_merge_7_days"]["revert_share"]), "",
              "| After period: group | Repos | Commits | PRs | PRs per active repo-day | Rework share | Owner messages per PR |", "|---|---|---|---|---|---|---|"]
     for g, label in (("chain", f"chain (>= {CHAIN_MIN_INTENTS} intents)"), ("plain", f"no chain (<= {PLAIN_MAX_INTENTS} intents)")):
         c = r["cross_project_after"][g]
         lines.append(f"| {label} | {c['repos']} | {c.get('commits', 0)} | {c.get('prs', 0)} | {c['prs_per_active_day']} | {c['rework_share']} | {c['owner_messages_per_pr']} |")
+    last = r["last_200_eligible_prs"]
+    lines += ["", f"Last {LAST_N} eligible PRs (merged at least {FOLLOW_DAYS} days ago): {last['eligible_prs']} counted, "
+                  f"{last['followed_by_revert']} followed by a revert (share {last['revert_share']}) against the {REVERT_LINE:.1%} line; "
+                  f"a fix or revert touching the same files followed {last['followed_by_possible_fix']} (share {last['possible_fix_share']}, noisy); "
+                  f"PRs younger than {FOLLOW_DAYS} days are not counted"
+                  + ("" if last["enough_prs"] else f"; fewer than {LAST_N} exist, so the line is not judged")]
     return "\n".join(lines)
 
 
@@ -281,7 +375,7 @@ def self_test():
             {"ts": "2026-11-20T09:05:30Z", "project": "plainrepo", "kind": "setup"}]) + "\nnot json\n")
         fake_cost = tmp / "cost.py"
         fake_cost.write_text("import json;print(json.dumps({'groups':[{'keys':{'day':'d'},'usd':10.0},{'keys':{'day':'e'},'usd':30.0}]}))\n")
-        r = compute([tmp / "roots"], hil, BEFORE, AFTER, fake_cost)
+        r = compute([tmp / "roots"], hil, BEFORE, AFTER, fake_cost, today=dt.date(2026, 12, 3))
 
         def expect(name, got, want):
             if got != want:
@@ -308,6 +402,36 @@ def self_test():
         expect("no PRs gives no ratio", plain["owner_messages_per_pr"], None)
         expect("the log's text never reaches the output", "secret text" in json.dumps(r) + markdown(r), False)
         expect("markdown has the table", "| Owner messages per active day |" in markdown(r), True)
+        # post-merge follow-ups: a fix on the same file within 7 days counts, another file or a later one does not
+        repo = tmp / "roots" / "follow"
+        repo.mkdir()
+        run = lambda *a, env=None: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env)
+        run("init", "-q", "-b", "main")
+        run("config", "user.email", "t@example.com")
+        run("config", "user.name", "t")
+        for n, (day, subject, name) in enumerate([("2026-11-20", "Add A (#1)", "a.txt"), ("2026-11-22", "fix A", "a.txt"),
+                                                  ("2026-11-20", "Add B (#2)", "b.txt"), ("2026-11-21", "fix other", "c.txt"),
+                                                  ("2026-11-20", "Add C (#3)", "d.txt"), ("2026-11-29", "fix D", "d.txt"),
+                                                  ("2026-11-20", "Add E (#4)", "e.txt"), ("2026-11-23", "Revert \"Add E\"", "e.txt"),
+                                                  ("2026-11-24", "Revert \"Zed (#12)\"", "g.txt"),
+                                                  ("2026-11-30", "Add F (#5)", "f.txt")]):
+            (repo / name).write_text(f"{n}")
+            run("add", ".")
+            env = {"GIT_AUTHOR_DATE": f"{day}T10:00:{n:02d}Z", "GIT_COMMITTER_DATE": f"{day}T10:00:{n:02d}Z", "PATH": "/usr/bin:/bin"}
+            run("commit", "-qm", subject, env=env)
+        prs = repo_prs(repo, AFTER, dt.date(2026, 12, 3), set())
+        expect("follow-ups: the PRs found", [p["eligible"] for p in prs], [True, True, True, True, False])
+        expect("follow-ups: a fix on the same file", [p["followed_fix"] for p in prs], [True, False, False, True, False])
+        expect("follow-ups: a revert on the same file", [p["followed_revert"] for p in prs], [False, False, False, True, False])
+        sm = follow_summary(prs)
+        expect("follow-ups: a longer title is not the same PR", (reverts_pr('Revert "Add Export (#9)"', "1", "Add E"), reverts_pr('Revert "Add E (#9)"', "1", "Add E"), reverts_pr("Revert x (#12)", "1", "T")), (False, True, False))
+        expect("follow-ups: #12 in a revert is not #1", prs[0]["followed_revert"], False)
+        expect("PR identity: a squash subject", pr_identity("Add A (#12)", ""), ("12", "Add A"))
+        expect("PR identity: a merge commit takes its title from the body", pr_identity("Merge pull request #7 from x/y", "\nFix the thing\n"), ("7", "Fix the thing"))
+        expect("PR identity: a plain commit is no PR", pr_identity("Revert \"x\"", ""), (None, None))
+        expect("follow-up summary", (sm["eligible_prs"], sm["followed_by_possible_fix"], sm["followed_by_revert"], sm["revert_share"]), (4, 2, 1, 0.25))
+        expect("last 200: too few PRs to judge", (r["last_200_eligible_prs"]["enough_prs"], r["last_200_eligible_prs"]["within_line"]), (False, None))
+        expect("last 200: the markdown says so", "fewer than 200 exist" in markdown(r), True)
         expect("a missing log is empty", load_hil(tmp / "none.jsonl"), [])
     print("PASS: df-compare self-test (scratch repos, a log with a bad line, a fake cost tool)")
     return 0

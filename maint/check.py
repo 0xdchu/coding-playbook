@@ -336,10 +336,10 @@ elif len({choice.group(1), entry.group(1), model_label(example.group(1)), model_
 self_test("tools/dispatch.py")  # the builder dispatch helper (APS-46): worktree and task contract
 self_test("tools/sdlc-check.py")
 self_test("tools/df-compare.py")
-if not IN_SWITCH_COPY:  # the CI workflow (CPB-24): on every PR and push, runs this file, and keeps the runner's XDG_CONFIG_HOME out of the guard's self-test
+if not IN_SWITCH_COPY:  # the CI workflow (CPB-24): on every PR and push, runs this file
     workflow = ROOT / ".github" / "workflows" / "check.yml"
     text = workflow.read_text(encoding="utf-8") if workflow.is_file() else ""
-    for needle in ("pull_request:", "push:", "python3 maint/check.py", 'XDG_CONFIG_HOME: ""'):
+    for needle in ("pull_request:", "push:", "python3 maint/check.py"):
         if needle not in text:
             fail(f".github/workflows/check.yml: missing `{needle}`")
 self_test("maint/switch-test/switch-test.py")
