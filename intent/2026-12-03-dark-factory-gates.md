@@ -14,7 +14,7 @@ The playbook runs work to done without the owner between steps, but a change is 
 3. A Proof item can name its evidence file (`evidence: <path>`); `converge` fails when a PASS result's evidence file is missing, and, for an intent dated 2026-12-03 or later whose UI states bullet is not `N/A`, fails when no Proof item names evidence (one is enough; the intent's date is the one in its file name, and "not `N/A`" means the bullet does not begin with `N/A`).
 4. `shiip` puts the evidence (the Result lines and the evidence files' paths, with the screenshots linked) in the PR body, and stops when the intent's UI states bullet is not `N/A` and no Proof item names evidence.
 5. A repo that follows this playbook can have a CI workflow that reruns its checks on every PR and every push, so a merge does not depend on the agent's own report; this repo has one.
-6. A report compares work done with the chain (intent, plan, converge, review, loop) and without it, on the owner's own projects, by owner time (owner messages and sittings from the owner time log), cost (from Claude Code transcripts), speed (merged work per day and time from first commit to merge) and rework (fix and revert commits per merged change), the baseline being the same projects before the chain existed and projects that never used it, with each number sourced and each limit of the method stated; a tool recomputes the numbers.
+6. A report compares work before and after the loop and gates (2026-11-10 and 2026-11-11) and across repos with many and few intents, by owner time (owner messages and sittings from the owner time log), cost (from Claude Code transcripts), speed (merged PRs per active repo-day and per 30 days) and rework and reverts (per commit and per merged PR), against the owner's target (the Grok Bot talk by Lauren Tan: 11,000 PRs in a month from 227 contributors at about 0.5 % reverted), with each number sourced, each limit stated and repo names left out; a tool recomputes the numbers.
 
 ## Constraints
 - Standard library only for Python tools; the browser driver is Playwright, found in the repo being verified, never added to this repo's dependencies.
@@ -40,5 +40,6 @@ Usability: not needed: command-line tools and documents for the agent sessions; 
 - Canary and rollback after deploy, agent sandboxes, kill switches.
 - Turning on branch protection or required status checks in GitHub (outward-facing; the owner does it).
 - A controlled experiment: the comparison is observational and says so.
+- Time from first commit to merge and defects after a merge: not measured in this version; the report lists them as next.
 ## Open questions
 None.

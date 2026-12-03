@@ -3,11 +3,12 @@
 // Usage: node runtime-verify.mjs <scenario.json> [--out evidence/<name>]
 // Exit: 0 all checks passed, 1 a check or a log rule failed, 2 not run (no Playwright, bad scenario).
 import { createRequire } from "node:module";
-import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const SCENARIO_LIMIT_MS = 120000;
 const STEP_LIMIT_MS = 15000;
+const SETTLE_MS = Number(process.env.RUNTIME_VERIFY_SETTLE_MS ?? 1500);
 
 function notRun(why) {
   console.error(`not run: ${why}`);
@@ -76,6 +77,9 @@ async function main() {
   if (!pw) notRun("Playwright not found: install it in the repo being verified, or set PLAYWRIGHT_DIR");
   const out = resolve(args.out ?? join("evidence", scenario.name));
   mkdirSync(out, { recursive: true });
+  for (const f of readdirSync(out)) {
+    if (f === "report.md" || f === "console.json" || f === "network.json" || /^shot-\d+-.*\.png$/.test(f)) rmSync(join(out, f));
+  }
   const base = new URL(scenario.baseUrl).href;
   const origin = new URL(base).origin;
 
@@ -85,26 +89,30 @@ async function main() {
   } catch (e) {
     notRun(`cannot start Chromium: ${e.message.split("\n")[0]}`);
   }
-  const page = await browser.newPage();
+  const context = await browser.newContext();
   const consoleLog = [];
   const network = [];
   const problems = [];
-  page.on("console", (m) => {
-    consoleLog.push({ type: m.type(), text: m.text() });
-    if (m.type() === "error") problems.push(`console error: ${m.text()}`);
-  });
-  page.on("pageerror", (e) => {
-    consoleLog.push({ type: "pageerror", text: e.message });
-    problems.push(`page error: ${e.message}`);
-  });
-  page.on("requestfailed", (r) => {
-    network.push({ url: r.url(), status: null, failure: r.failure()?.errorText ?? "failed" });
-    problems.push(`request failed: ${r.url()}`);
-  });
-  page.on("response", (r) => {
-    network.push({ url: r.url(), status: r.status() });
-    if (r.status() >= 400) problems.push(`http ${r.status()}: ${r.url()}`);
-  });
+  const attach = (p) => {
+    p.on("console", (m) => {
+      consoleLog.push({ type: m.type(), text: m.text() });
+      if (m.type() === "error" || m.type() === "assert") problems.push(`console ${m.type()}: ${m.text()}`);
+    });
+    p.on("pageerror", (e) => {
+      consoleLog.push({ type: "pageerror", text: e.message });
+      problems.push(`page error: ${e.message}`);
+    });
+    p.on("requestfailed", (r) => {
+      network.push({ url: r.url(), status: null, failure: r.failure()?.errorText ?? "failed" });
+      problems.push(`request failed: ${r.url()}`);
+    });
+    p.on("response", (r) => {
+      network.push({ url: r.url(), status: r.status() });
+      if (r.status() >= 400) problems.push(`http ${r.status()}: ${r.url()}`);
+    });
+  };
+  context.on("page", attach);
+  const page = await context.newPage();
 
   const steps = [];
   const deadline = Date.now() + SCENARIO_LIMIT_MS;
@@ -125,6 +133,10 @@ async function main() {
       problems.push(`step ${i + 1} failed: ${error}`);
       break;
     }
+  }
+  if (!problems.length) {
+    await page.waitForLoadState("networkidle", { timeout: STEP_LIMIT_MS }).catch(() => {});
+    await page.waitForTimeout(SETTLE_MS);
   }
   await browser.close();
 

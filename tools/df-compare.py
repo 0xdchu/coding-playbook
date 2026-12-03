@@ -27,6 +27,7 @@ CHAIN_MIN_INTENTS = 5
 PLAIN_MAX_INTENTS = 1
 MIN_COMMITS = 10
 PR_SUBJECT = re.compile(r"\(#\d+\)\s*$|^Merge pull request #\d+")
+REVERT_SUBJECT = re.compile(r"^revert\b", re.I)
 REWORK_SUBJECT = re.compile(r"^(revert\b|fix\b|fix[(:])|\bfix(es|ed)?\b|\brevert", re.I)
 TO_REDUCE = {"setup", "incident", "unblock", "status"}
 
@@ -87,35 +88,50 @@ def git(repo, *args):
     return p.stdout if p.returncode == 0 else ""
 
 
+OWNERS = ("0xdchu", "0xdonniechu", "ambysto")
+
+
+def owned(repo):
+    """True for a repo with no remote, or whose origin belongs to one of the owner's accounts."""
+    url = git(repo, "remote", "get-url", "origin").strip().lower()
+    return not url or any(re.search(rf"[:/]{o}/", url) for o in OWNERS)
+
+
 def find_repos(roots):
-    """Each repo once: a clone of a repo already listed (same first commit, or the same folder name) is skipped."""
+    """Each repo once: a clone of a repo already listed (same first commit) is skipped; another person's repo is too."""
     seen, repos = set(), []
     for root in roots:
         for d in sorted(Path(root).expanduser().glob("*")):
-            if not (d / ".git").exists():
+            if not (d / ".git").exists() or not owned(d):
                 continue
             key = tuple(sorted(git(d, "rev-list", "--max-parents=0", "HEAD").split())) or (str(d.resolve()),)
-            if key not in seen and d.name not in seen:
-                seen.update({key, d.name})
+            if key not in seen:
+                seen.add(key)
                 repos.append(d)
     return repos
 
 
-def repo_period(repo, span):
+def repo_period(repo, span, seen_commits=None):
+    """Counts for one repo; a commit already in `seen_commits` (same author date and subject, as in a repo that copied
+    another's history) is not counted again."""
+    seen_commits = set() if seen_commits is None else seen_commits
     out = git(repo, "log", "--all", f"--since={span[0]}T00:00:00Z", f"--until={span[1]}T23:59:59Z", "--no-merges",
               "--format=%H%x09%aI%x09%s")
     seen, commits = set(), []
     for line in out.splitlines():
         h, _, rest = line.partition("\t")
         when, _, subject = rest.partition("\t")
-        if h not in seen:
+        if h not in seen and (when, subject) not in seen_commits:
             seen.add(h)
+            seen_commits.add((when, subject))
             commits.append((when[:10], subject))
     prs = sum(1 for _, s in commits if PR_SUBJECT.search(s))
     merges = git(repo, "log", "--first-parent", f"--since={span[0]}T00:00:00Z", f"--until={span[1]}T23:59:59Z", "--merges", "--format=%s")
     prs += sum(1 for s in merges.splitlines() if PR_SUBJECT.search(s))
     rework = sum(1 for _, s in commits if REWORK_SUBJECT.search(s))
-    return {"commits": len(commits), "prs": prs, "rework": rework, "active_days": len({d for d, _ in commits})}
+    reverts = sum(1 for _, s in commits if REVERT_SUBJECT.search(s))
+    return {"commits": len(commits), "prs": prs, "rework": rework, "reverts": reverts,
+            "active_days": len({d for d, _ in commits})}
 
 
 def intent_count(repo):
@@ -130,10 +146,14 @@ def summed(rows):
     return dict(total)
 
 
-def rates(t, days_active):
+def rates(t, days_active, calendar_days=None):
     prs = t.get("prs", 0)
-    return {**t, "prs_per_active_day": round(prs / days_active, 2) if days_active else None,
-            "rework_share": round(t.get("rework", 0) / t["commits"], 2) if t.get("commits") else None}
+    out = {**t, "prs_per_active_day": round(prs / days_active, 2) if days_active else None,
+           "rework_share": round(t.get("rework", 0) / t["commits"], 2) if t.get("commits") else None,
+           "revert_rate": round(t.get("reverts", 0) / prs, 4) if prs else None}
+    if calendar_days:
+        out["prs_per_30_days"] = round(prs * 30 / calendar_days)
+    return out
 
 
 def cost_by_day(span, cost_tool):
@@ -151,18 +171,23 @@ def compute(roots, hil_path, before, after, cost_tool):
     rows = load_hil(hil_path)
     repos = find_repos(roots)
     result = {"periods": {"before": before, "after": after}, "repos_scanned": len(repos)}
+    names = {r.name for r in repos}
     for name, span in (("before", before), ("after", after)):
-        per = [repo_period(r, span) for r in repos]
+        seen = set()
+        per = [repo_period(r, span, seen) for r in repos]
         t = summed(per)
         log = hil_period(rows, span)
+        scanned = sum(1 for x in rows if in_span(x["ts"][:10], span) and x.get("project") in names)
         prs = t.get("prs", 0)
-        log["messages_per_merged_pr"] = round(log["messages"] / prs, 2) if prs else None
+        log["messages_in_scanned_repos"] = scanned
+        log["messages_per_merged_pr"] = round(scanned / prs, 2) if prs else None
         log["owner_minutes_per_merged_pr"] = round(log["owner_minutes_estimated"] / prs, 2) if prs else None
         result[name] = {"owner_log": log, "cost": cost_by_day(span, cost_tool),
-                        "git": rates(t, max(1, sum(p["active_days"] for p in per)))}
+                        "git": rates(t, max(1, sum(p["active_days"] for p in per)), days_in(span))}
     groups = {"chain": [], "plain": []}
+    seen_after = set()
     for r in repos:
-        n, p = intent_count(r), repo_period(r, after)
+        n, p = intent_count(r), repo_period(r, after, seen_after)
         if p["commits"] < MIN_COMMITS:
             continue
         if n >= CHAIN_MIN_INTENTS:
@@ -176,7 +201,7 @@ def compute(roots, hil_path, before, after, cost_tool):
         t = summed(p for _, p in items)
         owner = sum(by_project[r.name] for r, _ in items)
         t2 = rates(t, max(1, sum(p["active_days"] for _, p in items)))
-        t2.update({"repos": len(items), "repo_names": sorted(r.name for r, _ in items), "owner_messages": owner,
+        t2.update({"repos": len(items), "owner_messages": owner,
                    "owner_messages_per_pr": round(owner / t["prs"], 1) if t.get("prs") else None})
         cross[g] = t2
     result["cross_project_after"] = cross
@@ -194,14 +219,16 @@ def markdown(r):
              row("Owner messages per active day", lambda x: x["owner_log"]["messages_per_active_day"]),
              row("Owner minutes per active day (estimated)", lambda x: x["owner_log"]["owner_minutes_per_active_day"]),
              row("Share of messages that are setup/incident/unblock/status", lambda x: x["owner_log"]["to_reduce_share"]),
-             row("Owner messages per merged PR", lambda x: x["owner_log"]["messages_per_merged_pr"]),
+             row("Owner messages per merged PR (projects that are scanned repos)", lambda x: x["owner_log"]["messages_per_merged_pr"]),
              row("Owner minutes per merged PR (estimated)", lambda x: x["owner_log"]["owner_minutes_per_merged_pr"]),
              row("Cost, USD per day with data", lambda x: x["cost"]["usd_per_day"]),
              row("Days with cost data", lambda x: x["cost"]["days_with_data"]),
              row("Commits (all repos)", lambda x: x["git"]["commits"]),
              row("Merged PRs (all repos)", lambda x: x["git"]["prs"]),
              row("Merged PRs per active repo-day", lambda x: x["git"]["prs_per_active_day"]),
-             row("Rework share (fix or revert commits)", lambda x: x["git"]["rework_share"]), "",
+             row("Rework share (fix or revert commits)", lambda x: x["git"]["rework_share"]),
+             row("Revert rate (commits starting `Revert` per merged PR)", lambda x: x["git"]["revert_rate"]),
+             row("Merged PRs per 30 days", lambda x: x["git"]["prs_per_30_days"]), "",
              "| After period: group | Repos | Commits | PRs | PRs per active repo-day | Rework share | Owner messages per PR |", "|---|---|---|---|---|---|---|"]
     for g, label in (("chain", f"chain (>= {CHAIN_MIN_INTENTS} intents)"), ("plain", f"no chain (<= {PLAIN_MAX_INTENTS} intents)")):
         c = r["cross_project_after"][g]
@@ -213,7 +240,7 @@ def self_test():
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
 
-        def make(name, intents, subjects):
+        def make(name, intents, subjects, remote=None, first=None):
             repo = tmp / "roots" / name
             repo.mkdir(parents=True)
             run = lambda *a, env=None: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True, env=env)
@@ -221,6 +248,12 @@ def self_test():
             run("config", "user.email", "t@example.com")
             run("config", "user.name", "t")
             (repo / "intent").mkdir()
+            if remote:
+                run("remote", "add", "origin", remote)
+            if first:
+                (repo / "first.txt").write_text(first)
+                run("add", ".")
+                run("commit", "-qm", "first", env={"GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z", "PATH": "/usr/bin:/bin"})
             for i in range(intents):
                 (repo / "intent" / f"2026-11-1{i}-x{i}.md").write_text("status: draft\n")
             for n, (day, subject) in enumerate(subjects):
@@ -234,6 +267,9 @@ def self_test():
         make("chainrepo", 5, subs_after)
         make("plainrepo", 0, [("2026-11-20", f"change {i}") for i in range(10)])
         make("tinyrepo", 6, [("2026-11-20", "one")])
+        make("copyrepo", 0, subs_after, first="another root")
+        make("foreign", 5, [("2026-11-20", f"x{i}") for i in range(12)], remote="https://github.com/someone-else/foreign.git")
+        make("mine", 0, [("2026-11-20", f"m{i}") for i in range(2)], remote="git@github.com:0xdchu/mine.git")
         hil = tmp / "hil.jsonl"
         hil.write_text("\n".join(json.dumps(x) for x in [
             {"ts": "2026-10-20T08:00Z", "project": "chainrepo", "kind": "decision"},
@@ -249,7 +285,7 @@ def self_test():
             if got != want:
                 raise SystemExit(f"FAIL df-compare {name}: got {got!r}, want {want!r}")
 
-        expect("repos scanned", r["repos_scanned"], 3)
+        expect("repos scanned: another person's repo is left out", r["repos_scanned"], 5)
         expect("owner messages per merged PR, before: no PRs in that span", r["before"]["owner_log"]["messages_per_merged_pr"], None)
         expect("owner messages per merged PR, after", r["after"]["owner_log"]["messages_per_merged_pr"], round(3 / 8, 2))
         expect("before owner messages", r["before"]["owner_log"]["messages"], 2)
@@ -257,13 +293,15 @@ def self_test():
         expect("before to-reduce share", r["before"]["owner_log"]["to_reduce_share"], 0.5)
         expect("after sittings (two sittings an hour apart)", r["after"]["owner_log"]["sittings"], 2)
         expect("cost per day", r["after"]["cost"]["usd_per_day"], 20)
-        expect("after git commits", r["after"]["git"]["commits"], 8 + 2 + 10 + 1)
+        expect("after git commits: a copied history counts once", r["after"]["git"]["commits"], 8 + 2 + 10 + 1 + 2)
         expect("after merged PRs", r["after"]["git"]["prs"], 8)
         expect("rework counted", r["after"]["git"]["rework"], 2)
         chain, plain = r["cross_project_after"]["chain"], r["cross_project_after"]["plain"]
-        expect("chain group", (chain["repo_names"], chain["prs"]), (["chainrepo"], 8))
-        expect("plain group", (plain["repo_names"], plain["prs"], plain["owner_messages"]), (["plainrepo"], 0, 2))
-        expect("tiny repo left out", "tinyrepo" in chain["repo_names"] + plain["repo_names"], False)
+        expect("chain group", (chain["repos"], chain["prs"]), (1, 8))
+        expect("plain group (the tiny and the foreign repos are out)", (plain["repos"], plain["prs"], plain["owner_messages"]), (1, 0, 2))
+        expect("revert counted", (r["after"]["git"]["reverts"], r["after"]["git"]["revert_rate"]), (1, 0.125))
+        expect("PRs per 30 days", r["after"]["git"]["prs_per_30_days"], round(8 * 30 / 21))
+        expect("no repo name reaches the output", any(n in json.dumps(r) + markdown(r) for n in ("chainrepo", "plainrepo", "foreign")), False)
         expect("chain owner messages per PR", chain["owner_messages_per_pr"], 0.1)
         expect("no PRs gives no ratio", plain["owner_messages_per_pr"], None)
         expect("the log's text never reaches the output", "secret text" in json.dumps(r) + markdown(r), False)

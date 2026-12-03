@@ -864,7 +864,8 @@ def run_checks(tasks, top):
 
 
 EVIDENCE_FROM = "2026-12-03"
-EVIDENCE_MARK = re.compile(r"\(evidence:\s*([^)]*?)\s*\)")
+EVIDENCE_MARK = re.compile(r"\(\s*evidence\s*:\s*([^)]*?)\s*\)", re.I)
+EVIDENCE_WORD = re.compile(r"evidence\s*:", re.I)
 
 
 def ui_states_active(intent_text):
@@ -875,18 +876,53 @@ def ui_states_active(intent_text):
     return not (ui is None or empty_row(ui) or all(re.match(r"N/A\s*:", i, re.I) for i in items))
 
 
+def evidence_problem(top, raw):
+    """Why `raw` is no usable evidence in the work tree `top`, or None: it must be a path inside the repo (not the repo
+    itself, no symlink out of it, not ignored by git) to a non-empty file or to a folder holding one, and a
+    `report.md` there must say `Verdict: PASS`."""
+    rel = Path(raw)
+    if not raw or rel.is_absolute() or ".." in rel.parts or rel.parts == () or raw.strip("./") == "":
+        return "is not a path inside the repo"
+    target = (top / raw).resolve()
+    try:
+        target.relative_to(top)
+    except ValueError:
+        return "resolves outside the repo"
+    if target.is_file():
+        files = [target]
+    elif target.is_dir():
+        files = [f for f in target.rglob("*") if f.is_file() and not f.is_symlink()]
+    else:
+        return "is missing"
+    if not any(f.stat().st_size > 0 for f in files):
+        return "is empty"
+    report = target / "report.md" if target.is_dir() else target if target.name == "report.md" else None
+    if report is not None and report.is_file():
+        verdict = re.search(r"^Verdict:\s*(\S+)", report.read_text(encoding="utf-8", errors="replace"), re.M)
+        if not verdict or verdict[1] != "PASS":
+            return "has a report.md that does not say `Verdict: PASS`"
+    ignored = subprocess.run(["git", "-C", str(top), "check-ignore", "-q", "--", raw], capture_output=True)
+    if ignored.returncode == 0:
+        return "is ignored by git, so it would not reach the PR"
+    return None
+
+
 def evidence(plan_path, proof, result, top):
-    """Gaps (CPB-24): a PASS Proof item that names `(evidence: <path>)` needs that file or folder in the work tree; an
-    intent dated EVIDENCE_FROM or later whose UI states bullet is not `N/A` needs at least one Proof item that names it."""
+    """Gaps (CPB-24): a PASS Proof item that names `(evidence: <path>)` needs usable evidence (`evidence_problem`); a Proof
+    item that says `evidence:` outside that form is a gap; an intent dated EVIDENCE_FROM or later whose UI states bullet
+    is not `N/A` needs at least one Proof item that names evidence. Limits: an undated intent name or a plan without
+    `## Tasks` skips the UI rule, and a marker wrapped over two lines is not read."""
     gaps, named = [], 0
     for n in sorted(proof):
-        for raw in EVIDENCE_MARK.findall(proof[n]):
+        found = EVIDENCE_MARK.findall(proof[n])
+        if EVIDENCE_WORD.search(proof[n]) and not found:
+            gaps.append(f"proof {n} mentions evidence but not as `(evidence: <path>)`")
+        for raw in found:
             named += 1
-            rel = Path(raw)
-            if not raw or rel.is_absolute() or ".." in rel.parts:
-                gaps.append(f"proof {n} names evidence {raw!r}: a path inside the repo is needed")
-            elif result.get(n, "").startswith("PASS") and not any(top.joinpath(raw).glob("*")) and not top.joinpath(raw).is_file():
-                gaps.append(f"proof {n} is PASS but its evidence {raw} is missing or empty")
+            if result.get(n, "").startswith("PASS"):
+                problem = evidence_problem(top, raw)
+                if problem:
+                    gaps.append(f"proof {n} is PASS but its evidence {raw!r} {problem}")
     dated = re.match(r"(\d{4}-\d\d-\d\d)-", plan_path.name)
     intent = plan_path.with_name(plan_path.name[: -len(".plan.md")] + ".md") if plan_path.name.endswith(".plan.md") else None
     if dated and dated[1] >= EVIDENCE_FROM and intent is not None and intent.is_file() and not named \
@@ -1237,16 +1273,43 @@ def self_test():
         # evidence (CPB-24): a named evidence file must exist for a PASS item; a dated UI intent needs one
         intent_x.write_text("i\n")
         plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
-        expect("evidence missing for a PASS item", converge(plan)[1], ["proof 1 is PASS but its evidence evidence/x is missing or empty"])
+        expect("evidence missing for a PASS item", converge(plan)[1], ["proof 1 is PASS but its evidence 'evidence/x' is missing"])
         plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. not run: no browser\n2. PASS\n")
         expect("evidence not needed for a not-run item", converge(plan)[1], [])
         plan.write_text(tasks + "## Proof\n1. run (evidence: ../x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
-        expect("evidence outside the repo", converge(plan)[1], ["proof 1 names evidence '../x': a path inside the repo is needed"])
+        expect("evidence outside the repo", converge(plan)[1], ["proof 1 is PASS but its evidence '../x' is not a path inside the repo"])
         (repo / "evidence" / "x").mkdir(parents=True)
         (repo / "evidence" / "x" / "report.md").write_text("Verdict: PASS\n")
         plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
         run("add", "-A")
         expect("evidence present", [g for g in converge(plan)[1] if "evidence" not in g.split(":")[0] and not g.startswith("outside")], [])
+        ev = lambda path, mark="(evidence: {})": tasks + "## Proof\n1. run " + mark.format(path) + "\n2. build\n## Result\n1. PASS\n2. PASS\n"
+        only = lambda: [g for g in converge(plan)[1] if g.startswith("proof ")]
+        plan.write_text(ev("evidence/x", "(Evidence : {})"))
+        expect("evidence marker is read in any case", only(), [])
+        plan.write_text(tasks + "## Proof\n1. run evidence: evidence/x\n2. build\n## Result\n1. PASS\n2. PASS\n")
+        expect("evidence outside the marker form", only(), ["proof 1 mentions evidence but not as `(evidence: <path>)`"])
+        for path, want in ((".", "is not a path inside the repo"), ("evidence/none", "is missing")):
+            plan.write_text(ev(path))
+            expect(f"evidence {path}", only(), [f"proof 1 is PASS but its evidence {path!r} {want}"])
+        (repo / "evidence" / "empty").mkdir()
+        (repo / "evidence" / "empty" / "blank.txt").write_text("")
+        plan.write_text(ev("evidence/empty"))
+        expect("evidence folder with only an empty file", only(), ["proof 1 is PASS but its evidence 'evidence/empty' is empty"])
+        (repo / "evidence" / "bad").mkdir()
+        (repo / "evidence" / "bad" / "report.md").write_text("Verdict: FAIL\n")
+        plan.write_text(ev("evidence/bad"))
+        expect("evidence whose report says FAIL", only(), ["proof 1 is PASS but its evidence 'evidence/bad' has a report.md that does not say `Verdict: PASS`"])
+        (repo / "evidence" / "lnk").symlink_to("/usr")
+        plan.write_text(ev("evidence/lnk"))
+        expect("evidence symlinked out of the repo", only(), ["proof 1 is PASS but its evidence 'evidence/lnk' resolves outside the repo"])
+        (repo / "evidence" / "ign").mkdir()
+        (repo / "evidence" / "ign" / "a.png").write_text("x")
+        (repo / ".gitignore").write_text("evidence/ign/\n")
+        plan.write_text(ev("evidence/ign"))
+        expect("evidence ignored by git", only(), ["proof 1 is PASS but its evidence 'evidence/ign' is ignored by git, so it would not reach the PR"])
+        (repo / ".gitignore").unlink()
+        plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
         ui = repo / "intent" / "2026-12-04-ui.md"
         uiplan = repo / "intent" / "2026-12-04-ui.plan.md"
         ui.write_text("## Outcome\n1. one\n## Coverage\n- UI states: loading, empty, error\n")

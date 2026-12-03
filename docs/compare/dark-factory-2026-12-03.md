@@ -1,48 +1,59 @@
-# Work with the chain and without it: what the owner's own projects show
+# Work before and after the loop and gates, and against the target
 
-Date: 2026-12-03. Ticket CPB-24. Numbers: `docs/compare/dark-factory-2026-12-03.json`, recomputed by `python3 tools/df-compare.py --json` (the table below is `--md`). Confidence: medium for throughput and owner effort, low for cost and rework. This is observation, not an experiment.
+Date: 2026-12-03. Ticket CPB-24. Numbers: `docs/compare/dark-factory-2026-12-03.json`, recomputed by `python3 tools/df-compare.py --json` (the first table is `--md`). Confidence: medium for throughput and owner effort, low for cost and quality. This is observation, not an experiment.
+
+## The target
+Owner, 2026-12-03, from Lauren Tan's talk on running Grok Bot with AI coding agents (https://youtu.be/O_zcc6Xl12g, audio transcribed 2026-12-03, about 13:30): "last month our team shipped 11,000 pull requests to production", 227 people contributed at least one PR in October, and the share of PRs reverted "is steady at about half a percent". She also says about 70 % of her daily tokens go to verification (a figure she attributes to another engineer and says matches her own use), and that agents fuzz the whole app after each build and open and merge their own fix PRs. The first draft of this work used 3000 PR a month; that was wrong.
+
+Per contributor that is about 48 PRs a month. Our one-owner setup merged about 780 a month (below), so the volume target is not comparable one to one; the revert target is.
 
 ## What was compared
-- **The chain**: intent, plan, `converge`, an independent reviewer, the one-prompt loop and the session gates. Its parts arrived between 2026-10-22 (first autonomous-run intent) and 2026-11-11 (loop, gates, cost report, merge on PASS).
-- **Before**: 2026-10-16 to 2026-11-09 (25 days, 21 with owner activity). **After**: 2026-11-12 to 2026-12-02 (21 days, 21 active). 2026-11-10 and 2026-11-11 are left out as the switch.
-- **Across projects, in the after period**: repos with 5 or more intents (8 repos, 981 commits) against repos with at most 1 intent (5 repos, 192 commits, among them docs, skills and memory repos). Repos with fewer than 10 commits are left out; a clone of a listed repo counts once.
-- **Sources**: owner time log (`~/.claude/hil/log.jsonl`), git history of 46 local repos (commit subjects `(#N)` or `Merge pull request #N` count as a merged PR; subjects with fix or revert count as rework), `maint/cost-report.py` over Claude Code transcripts (they start 2026-11-02, so the before period has cost for 8 of its 21 active days).
+- **Before**: 2026-10-16 to 2026-11-09 (25 days, 21 with owner activity). **After**: 2026-11-12 to 2026-12-02 (21 days, 21 active). 2026-11-10 and 2026-11-11 are the switch: the one-prompt loop, the session gates, the cost report and merge on reviewer PASS. The "before" period is not free of the chain: the reviewer and builder roles date from 2026-10-16 and 90 of 186 dated intents are from on or before 2026-11-09. So this compares the work **before and after the loop and gates**, not with and without any chain.
+- **Across repos, after period**: 9 repos with 5 or more intents against 4 repos with at most 1 intent (docs, skills and notes repos), each with 10 or more commits.
+- **Sources**: owner time log (`~/.claude/hil/log.jsonl`), git history of 45 local repos of the owner's accounts (one repo's clone counted once; a commit with the same author date and subject in two repos counted once; merged PR = commit subject ending `(#N)` or `Merge pull request #N`; rework = subject with fix or revert; revert = subject starting `Revert`), `maint/cost-report.py` over Claude Code transcripts (they start 2026-11-02, so "before" has cost for 8 of its 21 active days). Repo names are not in the JSON: it holds counts only.
 
 ## Results
 
 | Metric | Before | After | Source |
 |---|---|---|---|
-| Merged PRs per active repo-day | 2.41 | 3.32 | git, 350 and 528 PRs |
-| Owner messages per active day | 56.0 | 62.5 | owner log, 1176 and 1312 messages |
-| Owner messages per merged PR | 3.36 | 2.48 | owner log, git |
-| Owner minutes per merged PR (estimated) | 9.7 | 9.3 | owner log: gaps of 20 minutes or less between messages |
+| Merged PRs per 30 days (all repos) | 457 | 781 | git: 381 and 547 PRs |
+| Merged PRs per active repo-day | 2.51 | 3.34 | git |
+| Revert rate (commits starting `Revert` per merged PR) | 0.52 % | 0.55 % | git: 2 and 3 reverts |
+| Rework share (fix or revert commits) | 13 % | 14 % | git subjects |
+| Owner messages per active day | 56.0 | 62.5 | owner log |
 | Owner minutes per active day (estimated) | 162 | 234 | owner log |
+| Owner minutes per merged PR (estimated) | 8.9 | 9.0 | owner log, git |
+| Owner messages per merged PR (projects that are scanned repos only) | 1.28 | 1.42 | owner log, git |
 | Messages that are setup, incident, unblock or status | 18 % | 11 % | owner log |
-| "Merge" messages | 200 | 175 | owner log; the owner stopped being the merger on 2026-11-11 |
 | Cost, USD per day with data | 67 (8 days) | 134 (21 days) | transcripts |
-| Rework share of commits | 13 % | 14 % | git subjects |
 
-| After period | Repos | Commits | PRs | PRs per active repo-day | Rework share | Owner messages per PR |
-|---|---|---|---|---|---|---|
-| Chain (5 or more intents) | 8 | 981 | 314 | 5.41 | 13 % | 1.4 |
-| No chain (1 intent or fewer) | 5 | 192 | 64 | 1.94 | 12 % | 1.0 |
+| After period | Repos | Commits | PRs | PRs per active repo-day | Rework share | Revert rate | Owner messages per PR |
+|---|---|---|---|---|---|---|---|
+| 5 or more intents | 9 | 1049 | 339 | 5.22 | 13 % | 0.59 % | 1.9 |
+| 1 intent or fewer | 4 | 178 | 64 | 2.13 | 13 % | 0 % | 0.8 |
 
 ## What it says
-1. **Speed: yes.** About 38 % more merged PRs per active repo-day after the chain (2.41 to 3.32), and repos that use it merge about 2.8 times as many per active day as repos that do not (5.41 against 1.94). The second figure is inflated by what the repos are (product code against documents and notes).
-2. **Owner workload per unit of work: a little lower, not near zero.** The owner spends about the same minutes per merged PR (9.7 to 9.3), asks fewer questions per PR (3.36 to 2.48) and spends a smaller share of messages on setup, incidents, unblocking and "where are we" (18 % to 11 %). The owner's day got longer (162 to 234 minutes) because there is much more work in it: the chain turned owner time into more output, not into free time.
-3. **Cost: up, and not comparable.** USD per day doubled, but the before figure rests on 8 days. Per merged PR the numbers cannot be put side by side until both periods have full cost data.
-4. **Quality: no measured gain.** Rework share is 13 % before and 14 % after, and 13 % against 12 % across groups. Nothing here shows fewer defects reaching `main`. The rework measure is crude (commit subjects), so read it as "no big change", not as proof of equal quality.
-5. **Chain repos need more of the owner per PR than plain ones (1.4 against 1.0).** Plain repos are mostly notes and docs, where a PR needs less discussion; the comparison does not separate that.
+1. **Speed: up about a third.** Merged PRs per active repo-day 2.51 to 3.34, and 457 to 781 a month. Repos with many intents merge about 2.5 times as many PRs per active day as notes and docs repos; that gap is mostly what the repos are.
+2. **The owner's effort per PR is flat.** About 9 minutes and 1.3 to 1.4 messages per merged PR before and after. The owner's day got longer (162 to 234 minutes) because there is more work in it. Fewer messages are setup, incidents or "where are we" (18 % to 11 %), and merge messages fell from 200 to 175 although there were more PRs.
+3. **Revert rate is already about the target's 0.5 %.** 0.52 % before and 0.55 % after on 2 and 3 reverts: too few to say more than "same order as the target". A revert is only one kind of miss: the share of commits that fix or revert is 13 to 14 % and did not fall. The measure does not see a defect fixed forward with a commit not called a revert.
+4. **Volume is far from the talk's 11,000 a month, and it is not clear it should be compared.** 781 a month is a one-owner figure; the talk's is a 227-person team (about 48 PRs a person). Per person we are not behind; what the talk describes and we lack is below.
+5. **Cost: up, and not comparable.** The before figure rests on 8 days.
+
+## What the talk does that this playbook lacked, and where it stands after CPB-24
+| Talk | Playbook |
+|---|---|
+| About 70 % of tokens go to verification | Not measured. `cost-report.py` splits by agent role, not by verification work |
+| Agent runs the app through DevTools and reviews by video, screenshots and state charts | `runtime-verify` and the `evidence:` rule added here (screenshots, logs, verdict); no video, no state chart, no feature map |
+| A repeated mistake becomes a lint rule with a fix message | Suppression gate and edit-lint exist; no step that turns a reviewer FAIL into a rule |
+| Fuzzing agents on every build open and merge fix PRs | None |
+| Formal verification, property-based UI tests | None |
+| Architecture that forbids bad APIs and wrong imports | Per-repo rules only; no boundary linter |
+| Required independent checks | `.github/workflows/check.yml` added here; branch protection not turned on |
 
 ## Limits
-- Not a controlled trial: the two periods differ in what was built, in the tools around the chain (models, hooks, skills changed in the same weeks) and in the owner's own habits; the project groups differ in kind.
-- "Owner time" is estimated from message gaps: reading, thinking and tests away from the keyboard are not seen.
-- A PR counted from a commit subject misses PRs merged with another subject and counts a squash as one PR whatever its size; PR size is not normalised.
-- Cost data covers part of the before period; prices follow `maint/model-prices.json`.
-- No data on defects found after a merge, on lead time from first commit to merge, or on lines changed.
-
-## What to do with it
-The chain bought speed and fewer owner questions per PR, and no measurable quality gain. That points where the dark-factory gaps are:
-- Runtime verification and evidence (`skills/runtime-verify`, the `evidence:` rule of `converge`) target the part of "done" that is still the agent's word.
-- A CI workflow (`.github/workflows/check.yml`) gives a check the agent's session cannot skip.
-- Next measurements to add, so the next report can speak to quality: defects after merge (reverts and hotfixes within 7 days of a merge, matched to the PR), time from first commit to merge from `gh`, and cost per merged PR on full cost data.
+- Not a controlled trial. The periods differ in what was built and in the tools around the chain (models, hooks and skills changed in the same weeks); the project groups differ in kind.
+- Owner minutes are estimated from message gaps of 20 minutes or less; thinking and work away from the keyboard are not seen.
+- A PR is counted from a commit subject and a squash counts as one PR whatever its size; PR size is not normalised, so PRs a month is not comparable across teams. Rework is per commit, not per merged change.
+- Owner messages per merged PR use only messages tagged with a scanned repo's name (776 of 1312 after-period messages); the rest belong to projects that are not repos here.
+- Cost covers part of the before period.
+- Not measured: time from first commit to merge, defects found after a merge, lines changed. A next version should add a revert-or-hotfix within 7 days of a merge, matched to its PR.

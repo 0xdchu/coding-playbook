@@ -90,7 +90,7 @@ failures = []
 # order of the output does not depend on which finishes first. maint/switch-model.py's self-test runs this file in scratch
 # copies with SWITCH_MODEL_SELF_TEST set: a copy differs from this tree only in the files a model switch edits, so there
 # the script self-tests (same code, already run by the outer run) are skipped and the file and consistency checks run.
-SELF_TESTS = [("maint/switch-model.py", False, None), ("tools/sdlc-check.py", False, None), ("hooks/loop/loop-stop.py", False, 600),
+SELF_TESTS = [("maint/switch-model.py", False, None), ("tools/df-compare.py", False, None), ("tools/sdlc-check.py", False, None), ("hooks/loop/loop-stop.py", False, 600),
               ("hooks/graph/graph-hook.py", False, 600), ("hooks/gates/session-gates.py", False, None), ("tools/plane.py", False, None), ("hooks/1prompt/agent-guard.py", True, None),
               ("tools/dispatch.py", False, None), ("tools/loop.py", False, 600), ("hooks/loop/loop-wake.py", False, 600), ("hooks/saveit/saveit-hook.py", False, None),
               ("tools/progress-diagram.py", False, None), ("hooks/edit-lint/edit-lint.py", False, 300),
@@ -335,6 +335,13 @@ elif len({choice.group(1), entry.group(1), model_label(example.group(1)), model_
 # The sdlc chain (APS-51): the task contract from a plan, clarify and converge.
 self_test("tools/dispatch.py")  # the builder dispatch helper (APS-46): worktree and task contract
 self_test("tools/sdlc-check.py")
+self_test("tools/df-compare.py")
+if not IN_SWITCH_COPY:  # the CI workflow (CPB-24): on every PR and push, runs this file, and keeps the runner's XDG_CONFIG_HOME out of the guard's self-test
+    workflow = ROOT / ".github" / "workflows" / "check.yml"
+    text = workflow.read_text(encoding="utf-8") if workflow.is_file() else ""
+    for needle in ("pull_request:", "push:", "python3 maint/check.py", 'XDG_CONFIG_HOME: ""'):
+        if needle not in text:
+            fail(f".github/workflows/check.yml: missing `{needle}`")
 self_test("maint/switch-test/switch-test.py")
 # The one-command switch (APS-47). Its self-test runs this file in a scratch copy, with the variable set: skip it there.
 if IN_SWITCH_COPY:
