@@ -716,6 +716,10 @@ print(data[ep])
         frun("commit", "-qam", "wip", env=mdate(41))
         frun("checkout", "-q", "main")
         frun("merge", "--no-ff", "-q", "mfix", "-m", "Merge pull request #21 from x/mfix", "-m", "fix M", env=mdate(42))
+        for subject, day in (("Add R (#48)", "2026-11-13"), ("fix: R exactly seven days later (#49)", "2026-11-20")):
+            (ff / "r.py").write_text(subject)
+            frun("add", ".")
+            frun("commit", "-qm", subject, env={"GIT_AUTHOR_DATE": f"{day}T11:00:00Z", "GIT_COMMITTER_DATE": f"{day}T11:00:00Z", "PATH": "/usr/bin:/bin"})
         fall = repo_prs(ff, AFTER, dt.date(2026, 12, 3), set())
         fprs = {p["number"]: p["followed_fix_pr"] for p in fall}
         expect("fix-forward: the same PR number twice is not a later PR", [p["followed_fix_pr"] for p in fall if p["number"] == "11"], [False, False])
@@ -724,14 +728,15 @@ print(data[ep])
         expect("fix-forward: the PR's own unnumbered review fix does not", fprs["3"], False)
         nearest = {p["number"]: p["followed_fix_nearest"] for p in fall}
         expect("fix-forward: one fix PR follows both earlier PRs on its file, but is attributed to the nearest one only", (fprs["30"], fprs["31"], nearest["30"], nearest["31"]), (True, True, False, True))
-        expect("fix-forward: the nearest-attributed count is the PRs that are the nearest of some fix", (follow_summary(fall)["followed_by_nearest_fix"], follow_summary(fall)["nearest_fix_share"]), (6, round(6 / 23, 4)))
+        expect("fix-forward: the nearest-attributed count is the PRs that are the nearest of some fix", (follow_summary(fall)["followed_by_nearest_fix"], follow_summary(fall)["nearest_fix_share"]), (7, round(7 / 25, 4)))
         expect("fix-forward: a fix nine days later credits nobody, one six days later does", (nearest["40"], fprs["40"], nearest["42"], fprs["42"]), (False, False, True, True))
+        expect("fix-forward: a fix exactly seven days later still counts, in both counts", (nearest["48"], fprs["48"]), (True, True))
         expect("fix-forward: the window is seven days, a second outside credits nobody and a second inside does", (nearest["44"], fprs["44"], nearest["46"], fprs["46"]), (False, False, True, True))
         expect("fix-forward: no eligible PR gives a blank nearest share, never zero", follow_summary([])["nearest_fix_share"], None)
         expect("fix-forward: hours to the first fix-forward, blank when none", ({p["number"]: p["fix_hours"] for p in fall}["1"], {p["number"]: p["fix_hours"] for p in fall}["3"]), (24.0, None))
         expect("fix-forward: a title that does not start with fix does not", fprs["5"], False)
         expect("fix-forward: a fix to a document does not", fprs["7"], False)
-        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (7, 23))
+        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (8, 25))
         mk = lambda fix, hours=None, eligible=True: {"eligible": eligible, "followed_fix_pr": fix, "fix_hours": hours}
         spread = fix_forward_spread([[mk(True, 1), mk(True, 2), mk(True, 24), mk(True, 30), mk(False)], [mk(True, 5), mk(False), mk(False), mk(False)],
                                      [mk(False), mk(False)], [mk(True, 1, eligible=False)]])
