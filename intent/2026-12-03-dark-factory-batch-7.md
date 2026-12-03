@@ -21,7 +21,7 @@ The fix-forward share rose from 5.0 % to 14.3 % between the periods, and the rep
 - Who: the owner and the main session.
 - Trigger: a session runs the comparison or rebuilds the report.
 - Main path: each repo's eligible PRs are summarised separately, then the spread is computed over the repos.
-- Branches and failures: no fix-forward in a period (every figure blank, never zero); a single repo (the share without it is blank); a fix-forward with no hours (left out of the speed figures).
+- Branches and failures: no fix-forward in a period (the count of repos is 0, every other figure is blank, never zero); a single repo (the share without it is blank); a tie for the most fix-forwards goes to the repo with more eligible PRs; a fix-forward with no hours (left out of the speed figures).
 - Business rules: a measurement, never a gate; a number with no sample is blank.
 - Data and states: nothing is stored.
 - Security and privacy: counts only; N/A: no network.

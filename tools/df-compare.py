@@ -243,7 +243,7 @@ def fix_forward_spread(per_repo):
     hours = sorted(p["fix_hours"] for prs in counted for p in prs if p["followed_fix_pr"] and p["fix_hours"] is not None)
     if not total:
         return {"repos_with_fix_forward": 0, "top_repo_share_of_fix_forwards": None, "share_without_top_repo": None, "within_24h_share": None, "median_hours": None}
-    top = max(range(len(counted)), key=lambda i: fixes[i])
+    top = max(range(len(counted)), key=lambda i: (fixes[i], len(counted[i])))  # a tie goes to the repo with more eligible PRs
     rest = eligible - len(counted[top])
     return {"repos_with_fix_forward": sum(1 for f in fixes if f), "top_repo_share_of_fix_forwards": round(fixes[top] / total, 4),
             "share_without_top_repo": round((total - fixes[top]) / rest, 4) if rest else None,
@@ -479,8 +479,9 @@ def markdown(r):
     for name in ("before", "after"):
         sp = r[name]["after_merge_7_days"].get("fix_forward_spread")
         if sp and sp["top_repo_share_of_fix_forwards"] is not None:
+            rest = "blank (one repo)" if sp["share_without_top_repo"] is None else f"{sp['share_without_top_repo']:.1%}"
             lines += ["", f"Fix-forwards, {name} period: {sp['repos_with_fix_forward']} repos have one; the repo with most holds {sp['top_repo_share_of_fix_forwards']:.1%} of them; "
-                          f"without it the share of PRs followed by one is {sp['share_without_top_repo']}; {sp['within_24h_share']:.1%} came within 24 hours (median {sp['median_hours']} h). Counts only; no repo is named."]
+                          f"without it the share of PRs followed by one is {rest}; {sp['within_24h_share']:.1%} came within 24 hours (median {sp['median_hours']} h). Counts only; no repo is named."]
     last = r["last_200_eligible_prs"]
     lines += ["", f"Last {LAST_N} eligible PRs (merged at least {FOLLOW_DAYS} days ago): {last['eligible_prs']} counted, "
                   f"{last['followed_by_revert']} followed by a revert (share {last['revert_share']}) against the {REVERT_LINE:.1%} line; "
@@ -675,7 +676,8 @@ print(data[ep])
                                                   ("2026-11-20", "Add J (#5)", "j.py"), ("2026-11-21", "Apply fix to J (#6)", "j.py"),
                                                   ("2026-11-20", "Add K (#7)", "k.md"), ("2026-11-21", "fix K (#8)", "k.md"),
                                                   ("2026-11-30", "Add Y (#9)", "y.py"), ("2026-12-01", "fix Y (#10)", "y.py"),
-                                                  ("2026-11-20", "fix: Z (#11)", "z.py"), ("2026-11-21", "fix: Z again (#11)", "z.py")]):
+                                                  ("2026-11-20", "fix: Z (#11)", "z.py"), ("2026-11-21", "fix: Z again (#11)", "z.py"),
+                                                  ("2026-11-23", "fix: H third (#14)", "h.py")]):
             (ff / name).write_text(f"{n}")
             frun("add", ".")
             frun("commit", "-qm", subject, env={"GIT_AUTHOR_DATE": f"{day}T10:00:{n:02d}Z", "GIT_COMMITTER_DATE": f"{day}T10:00:{n:02d}Z", "PATH": "/usr/bin:/bin"})
@@ -697,12 +699,15 @@ print(data[ep])
         expect("fix-forward: hours to the first fix-forward, blank when none", ({p["number"]: p["fix_hours"] for p in fall}["1"], {p["number"]: p["fix_hours"] for p in fall}["3"]), (24.0, None))
         expect("fix-forward: a title that does not start with fix does not", fprs["5"], False)
         expect("fix-forward: a fix to a document does not", fprs["7"], False)
-        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (2, 11))
+        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (3, 12))
         mk = lambda fix, hours=None, eligible=True: {"eligible": eligible, "followed_fix_pr": fix, "fix_hours": hours}
         spread = fix_forward_spread([[mk(True, 1), mk(True, 2), mk(True, 24), mk(True, 30), mk(False)], [mk(True, 5), mk(False), mk(False), mk(False)],
                                      [mk(False), mk(False)], [mk(True, 1, eligible=False)]])
         expect("fix-forward spread: counts, top repo, rest and speed", (spread["repos_with_fix_forward"], spread["top_repo_share_of_fix_forwards"], spread["share_without_top_repo"], spread["within_24h_share"], spread["median_hours"]), (2, 0.8, 0.1667, 0.8, 5))
-        expect("fix-forward spread: none gives blanks, never zero", fix_forward_spread([[mk(False)]])["top_repo_share_of_fix_forwards"], None)
+        expect("fix-forward spread: none gives blanks, never zero (the repo count is 0)", fix_forward_spread([[mk(False)]]), {"repos_with_fix_forward": 0, "top_repo_share_of_fix_forwards": None, "share_without_top_repo": None, "within_24h_share": None, "median_hours": None})
+        expect("fix-forward spread: the median is the nearest rank, not the upper middle", fix_forward_spread([[mk(True, 1), mk(True, 2), mk(True, 3), mk(True, 4)]])["median_hours"], 2)
+        expect("fix-forward spread: a tie goes to the repo with more eligible PRs, whatever the order", (fix_forward_spread([[mk(True, 1), mk(False)], [mk(True, 1), mk(False), mk(False), mk(False)]])["share_without_top_repo"], fix_forward_spread([[mk(True, 1), mk(False), mk(False), mk(False)], [mk(True, 1), mk(False)]])["share_without_top_repo"]), (0.5, 0.5))
+        expect("fix-forward spread: the report line shows percentages and a blank for one repo", ("without it the share of PRs followed by one is blank (one repo)" in markdown({**r, "after": {**r["after"], "after_merge_7_days": {**r["after"]["after_merge_7_days"], "fix_forward_spread": fix_forward_spread([[mk(True, 1)]])}}}), "6.9%" in markdown({**r, "after": {**r["after"], "after_merge_7_days": {**r["after"]["after_merge_7_days"], "fix_forward_spread": {**spread, "share_without_top_repo": 0.0691}}}})), (True, True))
         expect("fix-forward spread: only the top repo leaves the rest blank", fix_forward_spread([[mk(True, 1)]])["share_without_top_repo"], None)
         expect("fix-forward spread: reaches the report without a repo name", "fix_forward_spread" in json.dumps(r["after"]["after_merge_7_days"]), True)
         def fake(n, reverted, repos=1):
