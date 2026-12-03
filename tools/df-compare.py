@@ -311,8 +311,13 @@ def lead_time(repos, n=100, today=None, gh=None, budget=300, workers=4, days=120
     today = today or dt.datetime.now(dt.timezone.utc).date()
     span = ((today - dt.timedelta(days=days)).isoformat(), today.isoformat())
     first_repo = next(iter(repos), None)
-    if first_repo is not None and subprocess.run([gh, "auth", "status"], cwd=first_repo, capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
-        return 2, {"error": "gh is not signed in"}
+    if first_repo is not None:
+        try:
+            signed_in = subprocess.run([gh, "auth", "status"], cwd=first_repo, capture_output=True, stdin=subprocess.DEVNULL, timeout=20).returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            signed_in = False
+        if not signed_in:
+            return 2, {"error": "gh is not signed in"}
     candidates, skipped, seen, listed = [], 0, set(), set()
     for repo in repos:
         m = GITHUB_REMOTE.search(git(repo, "remote", "get-url", "origin").strip())
@@ -555,6 +560,9 @@ def self_test():
             (lt / f"f{n}.txt").write_text(str(n))
             lrun("add", ".")
             lrun("commit", "-qm", subject, env={"GIT_AUTHOR_DATE": f"{day}T10:00:00Z", "GIT_COMMITTER_DATE": f"{day}T10:00:00Z", "PATH": "/usr/bin:/bin"})
+        (lt / "f9.txt").write_text("9")  # the same PR on a second commit, authored 7 s later: it must be listed once
+        lrun("add", ".")
+        lrun("commit", "-qm", "D again (#4)", env={"GIT_AUTHOR_DATE": "2026-12-01T10:00:07Z", "GIT_COMMITTER_DATE": "2026-12-01T10:00:07Z", "PATH": "/usr/bin:/bin"})
         norem = tmp / "lt-root" / "norem"
         norem.mkdir()
         subprocess.run(["git", "-C", str(norem), "init", "-q", "-b", "main"], check=True, capture_output=True)
@@ -590,7 +598,7 @@ print(data[ep])
         expect("lead time: a gh that is not signed in is exit 2, not 100 PRs not read", (code, "not signed in" in lead_time_line(code, res)), (2, True))
         code, res = lead_time([lt], today=day3, gh=str(fakebin / "gh"), budget=-1)
         expect("lead time: past the budget no request starts and the summary says so", (code, res["measured"], res["not_started_in_time"] + res["not_read"]), (1, 0, 4))
-        expect("lead time: two clones of one repo list each PR once", lead_time([lt, lt], today=day3, gh=str(fakebin / "gh"))[1]["candidates"], 4)
+        expect("lead time: a PR on two commits is listed once", lead_time([lt, lt], today=day3, gh=str(fakebin / "gh"))[1]["candidates"], 4)
         bad = subprocess.run([sys.executable, __file__, "--lead-time", "--n", "-1", "--roots", str(tmp / "lt-root")], capture_output=True, text=True)
         expect("lead time: --n below 1 is refused", bad.returncode != 0, True)
         old_path = os.environ.get("PATH", "")
