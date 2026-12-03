@@ -1,5 +1,5 @@
 ---
-status: approved
+status: shipped (PR #65)
 ---
 # Dark factory batch 6: the fix-forward share beside the revert gate
 
