@@ -1,34 +1,46 @@
 #!/usr/bin/env python3
 """Checks that a deployed address is healthy (CPB-26). Run it after a deploy.
 
-    python3 tools/canary-check.py <url> [--expect-text TEXT] [--tries N] [--wait SECONDS] [--timeout SECONDS]
+    python3 tools/canary-check.py <url> [--expect-text TEXT] [--tries N] [--wait SECONDS] [--timeout SECONDS] [--limit SECONDS]
     python3 tools/canary-check.py --self-test
 
 Healthy: the address answers 200 to 299 and, when --expect-text is given, the text is in the page. It tries up to
---tries times (default 10), --wait seconds apart (default 6), each try cut off after --timeout seconds (default 10).
+--tries times (default 10), --wait seconds apart (default 6), each read cut off after --timeout seconds (default 10), and the whole check, waits included, ended after --limit seconds (default 60).
 Exit 0 healthy, 1 not healthy after the last try, 2 cannot run (bad arguments). It prints the status and whether
 the text was found, never the page. A failure means: stop, tell the owner, and roll back with the repo's own rollback
 command (the Deploy section of its CLAUDE.md); this tool never rolls back.
 
 Standard library only.
 """
+import http.client
+import socket
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
-def probe(url, text, timeout):
-    """(healthy, one-line report) for one try."""
+def probe(url, text, timeout, deadline):
+    """(healthy, one-line report) for one try; the whole read ends at `deadline` (time.monotonic())."""
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "canary-check"}), timeout=timeout) as r:
-            status, body = r.status, r.read(2_000_000).decode("utf-8", "replace")
+            status, chunks, size = r.status, [], 0
+            while size < 2_000_000:
+                if time.monotonic() > deadline:
+                    return False, "no complete answer before the time limit"
+                chunk = r.read(8192)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            body = b"".join(chunks).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return False, f"status {e.code}"
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        return False, f"no answer ({type(e).__name__})"
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
+        return False, f"no answer ({type(e).__name__})"  # the class only: a server's own words are never echoed
     if not 200 <= status < 300:
         return False, f"status {status}"
     if text is not None and text not in body:
@@ -36,17 +48,29 @@ def probe(url, text, timeout):
     return True, f"status {status}" + (", text found" if text is not None else "")
 
 
-def check(url, text=None, tries=10, wait=6.0, timeout=10.0, sleep=time.sleep):
-    """(exit code, lines)."""
-    if not url.lower().startswith(("http://", "https://")) or tries < 1 or wait < 0 or timeout <= 0:
-        return 2, ["usage: canary-check.py <http(s) url> [--expect-text TEXT] [--tries N>=1] [--wait S>=0] [--timeout S>0]"]
+def valid_url(url):
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
+def check(url, text=None, tries=10, wait=6.0, timeout=10.0, limit=60.0, sleep=time.sleep):
+    """(exit code, lines). The whole check, waits included, ends after `limit` seconds."""
+    if not valid_url(url) or tries < 1 or wait < 0 or timeout <= 0 or limit <= 0:
+        return 2, ["usage: canary-check.py <http(s) url> [--expect-text TEXT] [--tries N>=1] [--wait S>=0] [--timeout S>0] [--limit S>0]"]
+    end = time.monotonic() + limit
     lines = []
     for n in range(1, tries + 1):
-        ok, report = probe(url, text, timeout)
+        ok, report = probe(url, text, min(timeout, max(0.1, end - time.monotonic())), end)
         lines.append(f"try {n} of {tries}: {report}")
         if ok:
             return 0, lines + ["PASS: canary-check, healthy"]
         if n < tries:
+            if time.monotonic() + wait >= end:
+                lines.append(f"time limit of {limit:g} s reached")
+                return 1, lines + [f"FAIL: canary-check, not healthy after {n} tries in {limit:g} s: stop and ask the owner to roll back"]
             sleep(wait)
     return 1, lines + [f"FAIL: canary-check, not healthy after {tries} tries: stop and ask the owner to roll back"]
 
@@ -57,8 +81,8 @@ def main(argv):
     if not argv or argv[0].startswith("--"):
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    url, opts, rest = argv[0], {"text": None, "tries": 10, "wait": 6.0, "timeout": 10.0}, argv[1:]
-    names = {"--expect-text": ("text", str), "--tries": ("tries", int), "--wait": ("wait", float), "--timeout": ("timeout", float)}
+    url, opts, rest = argv[0], {"text": None, "tries": 10, "wait": 6.0, "timeout": 10.0, "limit": 60.0}, argv[1:]
+    names = {"--expect-text": ("text", str), "--tries": ("tries", int), "--wait": ("wait", float), "--timeout": ("timeout", float), "--limit": ("limit", float)}
     try:
         while rest:
             key, conv = names[rest[0]]
@@ -117,6 +141,33 @@ def self_test():
     code, lines = check(base + "/flaky", "hello", tries=5, **fast)
     expect("recovers on the third try", (code, sum(x.startswith("try") for x in lines)), (0, 3))
     expect("a late answer fails", check(base + "/slow", None, tries=2, timeout=0.3, **fast)[0], 1)
+    raw = socket.socket()
+    raw.bind(("127.0.0.1", 0))
+    raw.listen(5)
+    stop = threading.Event()
+
+    def junk():  # a server that answers with something that is not HTTP, and one that drips its answer
+        while not stop.is_set():
+            raw.settimeout(0.2)
+            try:
+                c, _ = raw.accept()
+            except OSError:
+                continue
+            try:
+                c.recv(1024)
+                c.sendall(b"SECRETWORDS not http\r\n\r\n")
+            except OSError:
+                pass
+            c.close()
+
+    threading.Thread(target=junk, daemon=True).start()
+    code, lines = check(f"http://127.0.0.1:{raw.getsockname()[1]}/", None, tries=2, **fast)
+    expect("a non-HTTP answer is a retry, then exit 1, never a traceback or an echo", (code, any("SECRETWORDS" in x for x in lines)), (1, False))
+    stop.set()
+    raw.close()
+    started = time.monotonic()
+    expect("the whole check ends at its limit", (check(base + "/500", None, tries=50, wait=0.3, limit=1.0)[0], time.monotonic() - started < 3), (1, True))
+    expect("an address with no host is exit 2", (check("https://")[0], check("http://[::1")[0]), (2, 2))
     server.shutdown()
     server.server_close()
     expect("a refused connection fails", check(base + "/ok", None, tries=2, timeout=1, **fast)[0], 1)

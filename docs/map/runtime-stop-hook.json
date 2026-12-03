@@ -38,7 +38,7 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 1138,
+          "line": 1173,
           "label": "def converge"
         }
       ]
@@ -49,9 +49,9 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 930,
+          "line": 957,
           "label": "main",
-          "end_line": 932
+          "end_line": 959
         }
       ]
     }
@@ -112,7 +112,7 @@
       "sources": [
         {
           "path": "hooks/loop/loop-wake.py",
-          "line": 424,
+          "line": 435,
           "label": "claude"
         }
       ]

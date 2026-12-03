@@ -342,6 +342,7 @@ def consider(hook, session, dry):
         pass
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     ledger_update(budget, day)  # reserved now, so a second wake in this tick or a child killed early cannot pass the cap
+    notice_check(False)  # the reservation may have crossed 80 %
     seconds = DEFAULT_HOURS * 3600
     if isinstance(deadline, str) and deadline:
         try:
@@ -364,6 +365,25 @@ def consider(hook, session, dry):
     return f"{label}: woken as session {new[:8]} (wake {n} of {WAKE_LIMIT}, ${budget:.2f} budget)"
 
 
+def notice_check(dry):
+    """The day's 80 % notice: printed once a day, then led onto the next ticket comment (CPB-26). Called at the start
+    of a tick and again after a wake's reservation, so the wake that crosses the line carries it."""
+    global NOTICE
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    spent = ledger_update()
+    if DAILY_CAP <= 0 or spent < NOTICE_FRACTION * DAILY_CAP:
+        return
+    mark = read_notice()
+    text = f"The day's wake spend is at {spent / DAILY_CAP:.0%} of its ${DAILY_CAP:g} cap (${spent:.2f})."
+    if mark.get("day") != today:
+        print(f"notice: {text}")
+        if not dry:
+            write_notice({"day": today, "commented": False})
+            NOTICE = text
+    elif not mark.get("commented") and not dry:
+        NOTICE = NOTICE or text  # printed on an earlier tick; no comment has carried it yet
+
+
 def tick(dry=False):
     runs = claude_dir() / "1prompt-runs"
     if not runs.is_dir():
@@ -377,23 +397,14 @@ def tick(dry=False):
         if (runs / ".paused").exists():
             print("paused: ~/.claude/1prompt-runs/.paused exists, so nothing is woken or closed (`loop-wake.py resume` removes it)")
             return 0
-        global NOTICE
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        spent = ledger_update()
-        if spent < DAILY_CAP and spent >= NOTICE_FRACTION * DAILY_CAP:
-            mark = read_notice()
-            text = f"The day's wake spend is at {spent / DAILY_CAP:.0%} of its ${DAILY_CAP:g} cap (${spent:.2f})."
-            if mark.get("day") != today:
-                print(f"notice: {text}")
-                if not dry:
-                    write_notice({"day": today, "commented": False})
-                    NOTICE = text
-            elif not mark.get("commented") and not dry:
-                NOTICE = text  # printed on an earlier tick; no comment has carried it yet
+        notice_check(dry)
         hook = stop_hook()
         for pointer in sorted(runs.iterdir()):
             if pointer.name.startswith(".") or not pointer.is_file():
                 continue
+            if (runs / ".paused").exists():  # a pause typed while this tick runs holds the runs after it
+                print("paused: a pause was set during this tick; the remaining runs are left alone")
+                break
             try:
                 line = consider(hook, pointer.name, dry)
             except Exception as error:  # one broken run never stops the others
@@ -715,6 +726,22 @@ sys.exit(subprocess.run(args[args.index("--") + 1:], cwd=cwd).returncode)
         out = tick_()
         if "notice:" in out or any("at 82%" in c for c in lines(comments)):
             failures.append(f"the 80 % notice came twice in one day: {out!r} {lines(comments)}")
+        (runs_dir / ".wake-notice").unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+        # printed on one tick, carried by the comment of a later one (no second print)
+        setup()
+        os.utime(project / f"{old}.jsonl", None)  # a fresh transcript: nothing is woken, the notice still prints
+        comments.unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").write_text(json.dumps({datetime.now(timezone.utc).strftime("%Y-%m-%d"): 41.0}))
+        out = tick_()
+        if "notice:" not in out or calls.exists():
+            failures.append(f"the notice was not printed on a tick that woke nothing: {out!r}")
+        os.utime(project / f"{old}.jsonl", (time.time() - 7200, time.time() - 7200))
+        out = tick_()
+        first = lines(comments)[0] if lines(comments) else ""
+        if "notice:" in out or "at 82% of its $50 cap" not in first or "woken as session" not in out:
+            failures.append(f"a notice printed earlier did not lead the next ticket comment, once: {out!r} {first!r}")
         (runs_dir / ".wake-notice").unlink(missing_ok=True)
         (runs_dir / ".wake-spend.json").unlink(missing_ok=True)
         calls.unlink(missing_ok=True)
