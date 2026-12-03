@@ -1,5 +1,5 @@
 ---
-status: approved
+status: shipped (PR #67)
 ---
 # Dark factory batch 7: where the fix-forwards come from
 

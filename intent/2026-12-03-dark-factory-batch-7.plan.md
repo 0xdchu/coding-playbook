@@ -1,4 +1,4 @@
-status: verified
+status: shipped (PR #67)
 
 # Plan: dark factory batch 7 (CPB-30)
 
