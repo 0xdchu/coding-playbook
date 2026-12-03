@@ -75,6 +75,7 @@ async function run(name, steps, want, extra = {}) {
 
 const noPlaywright = join(work, "empty");
 await run("no-playwright", [{ goto: "/ok" }], 2, { cwd: tmpdir(), env: { PLAYWRIGHT_DIR: noPlaywright }, contains: "not run: Playwright not found" });
+await run("bad-settle", [{ goto: "/ok" }], 2, { env: { RUNTIME_VERIFY_SETTLE_MS: "abc" }, contains: "must be a number" });
 await run("bad-step", [{ goto: "/ok", click: "x" }], 2, { contains: "exactly one of" });
 
 if (!hasPlaywright()) {
@@ -106,6 +107,7 @@ if (!hasPlaywright()) {
 }
 const fake = join(work, "fake-pw");
 mkdirSync(join(fake, "node_modules", "playwright"), { recursive: true });
+writeFileSync(join(fake, "node_modules", "playwright", "package.json"), '{"name":"playwright","version":"1.65.0","main":"index.js"}');
 writeFileSync(join(fake, "node_modules", "playwright", "index.js"), "module.exports={chromium:{launch:async()=>{throw new Error('no chromium')}}}");
 const staleNone = join(work, "out-stale-none");
 mkdirSync(staleNone);
@@ -115,6 +117,11 @@ if (existsSync(join(staleNone, "report.md"))) {
   failed++;
   console.log("FAIL stale-no-playwright: an old report.md survived a run that found no Playwright");
 }
+const old = join(work, "old-pw");
+mkdirSync(join(old, "node_modules", "playwright"), { recursive: true });
+writeFileSync(join(old, "node_modules", "playwright", "package.json"), '{"name":"playwright","version":"1.20.0","main":"index.js"}');
+writeFileSync(join(old, "node_modules", "playwright", "index.js"), "module.exports={}");
+await run("old-playwright", [{ goto: "/ok" }], 2, { cwd: tmpdir(), env: { PLAYWRIGHT_DIR: old }, contains: "too old" });
 const stale = join(work, "out-stale");
 mkdirSync(stale);
 writeFileSync(join(stale, "report.md"), "Verdict: PASS\n");

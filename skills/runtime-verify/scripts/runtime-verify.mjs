@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 const SCENARIO_LIMIT_MS = 120000;
 const STEP_LIMIT_MS = 15000;
 const SETTLE_MS = Number(process.env.RUNTIME_VERIFY_SETTLE_MS ?? 1500);
+const MIN_PLAYWRIGHT = [1, 38];
 
 function notRun(why) {
   console.error(`not run: ${why}`);
@@ -19,8 +20,15 @@ function loadPlaywright() {
   const roots = [process.env.PLAYWRIGHT_DIR, process.cwd()].filter(Boolean).map((d) => resolve(d));
   for (const root of roots) {
     try {
-      return createRequire(join(root, "noop.js"))("playwright");
-    } catch {}
+      const req = createRequire(join(root, "noop.js"));
+      const [major, minor] = req("playwright/package.json").version.split(".").map(Number);
+      if (major < MIN_PLAYWRIGHT[0] || (major === MIN_PLAYWRIGHT[0] && minor < MIN_PLAYWRIGHT[1])) {
+        notRun(`Playwright ${major}.${minor} is too old: context-level console and page-error events need ${MIN_PLAYWRIGHT.join(".")} or newer`);
+      }
+      return req("playwright");
+    } catch (e) {
+      if (e.code !== "MODULE_NOT_FOUND") throw e;
+    }
   }
   return null;
 }
@@ -71,6 +79,7 @@ async function runStep(page, base, step, shotDir, shotNo) {
 }
 
 async function main() {
+  if (!Number.isFinite(SETTLE_MS) || SETTLE_MS < 0) notRun("RUNTIME_VERIFY_SETTLE_MS must be a number of milliseconds, 0 or more");
   const args = parseArgs(process.argv.slice(2));
   const scenario = readScenario(args.scenario);
   const out = resolve(args.out ?? join("evidence", scenario.name));

@@ -13,7 +13,7 @@ allowed-tools:
 A change to a screen or a user flow is done when the real app was started and used, not when the code reads right. This skill runs a scenario against the running app and leaves evidence in the repo that `converge` and the reviewer can see.
 
 ## Steps
-1. Start the app locally (the repo's own run command) and note its URL. Playwright must be installed in the repo being verified (`npm i -D playwright`, then `npx playwright install chromium`); if it is not, say so and record the Proof item as `not run: no Playwright`. Never install it globally for the owner or in this repo.
+1. Start the app locally (the repo's own run command) and note its URL. Playwright 1.38 or newer must be installed in the repo being verified (`npm i -D playwright`, then `npx playwright install chromium`); if it is not, say so and record the Proof item as `not run: no Playwright`. Never install it globally for the owner or in this repo.
 2. Write a scenario file, `evidence/<name>/scenario.json`:
    ```json
    {"name": "signup", "baseUrl": "http://localhost:3000",

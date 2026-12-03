@@ -240,13 +240,13 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 1944,
+          "line": 1952,
           "label": "main",
-          "end_line": 1946
+          "end_line": 1954
         },
         {
           "path": "tools/sdlc-check.py",
-          "line": 937,
+          "line": 942,
           "label": "def converge"
         },
         {

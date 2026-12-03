@@ -899,6 +899,11 @@ def evidence_problem(top, raw):
     if not any(f.stat().st_size > 0 for f in files):
         return "is empty"
     reports = [f for f in files if f.name == "report.md"]
+    if target.is_file():  # naming one file of a run (a screenshot) still answers to the run's report.md, here and in each folder above it up to evidence/
+        folder = target.parent
+        while folder != top and folder.is_relative_to(top / "evidence"):
+            reports += [folder / "report.md"] if (folder / "report.md").is_file() else []
+            folder = folder.parent
     for report in reports:
         verdict = re.search(r"^Verdict:\s*(\S+)", report.read_text(encoding="utf-8", errors="replace"), re.M)
         if not verdict or verdict[1] != "PASS":
@@ -1310,6 +1315,9 @@ def self_test():
         for path in ("README.md", ".git"):
             plan.write_text(ev(path))
             expect(f"evidence outside evidence/: {path}", only(), [f"proof 1 is PASS but its evidence {path!r} is not under `evidence/` (the runtime-verify skill writes there)"])
+        (repo / "evidence" / "multi" / "b" / "shot.png").write_text("x")
+        plan.write_text(ev("evidence/multi/b/shot.png"))
+        expect("a screenshot named alone answers to its folder's report", only(), ["proof 1 is PASS but its evidence 'evidence/multi/b/shot.png' has a report.md that does not say `Verdict: PASS`"])
         (repo / "evidence" / "lnk").symlink_to("/usr")
         plan.write_text(ev("evidence/lnk"))
         expect("evidence symlinked out of the repo", only(), ["proof 1 is PASS but its evidence 'evidence/lnk' resolves outside the repo"])
