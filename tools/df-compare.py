@@ -162,11 +162,11 @@ def repo_prs(repo, span, today, seen):
     commit whose subject says fix or revert changes a file the PR changed. A PR younger than FOLLOW_DAYS at `today` is
     not eligible. A commit in `seen` is not read again."""
     until = f"--until={(dt.date.fromisoformat(span[1]) + dt.timedelta(days=FOLLOW_DAYS)).isoformat()}T23:59:59Z"
-    since, fmt = f"--since={span[0]}T00:00:00Z", "--format=@@%H%x09%aI%x09%s%x09%x01%b%x01"
+    since, fmt = f"--since={span[0]}T00:00:00Z", "--format=%x02%H%x09%aI%x09%s%x09%x01%b%x01"
     commits = []
     for args in (("--all", "--no-merges"), ("--first-parent", "-m", "--merges")):  # commits, and the PRs merged by a merge commit
-        for record in git(repo, "log", *args, since, until, "--name-only", fmt).split("\n@@"):
-            m = RECORD.match(record.removeprefix("@@"))
+        for record in git(repo, "log", *args, since, until, "--name-only", fmt).split("\x02"):
+            m = RECORD.match(record)
             if not m:
                 continue
             _, when, subject, body, files = m.groups()
@@ -189,7 +189,7 @@ def repo_prs(repo, span, today, seen):
                 break
             if later["files"] & pr["files"]:
                 fix = fix or bool(REWORK_SUBJECT.search(later["subject"]))
-            if REVERT_SUBJECT.search(later["subject"]) and (f"#{pr['number']}" in later["subject"] or (pr["title"] and pr["title"] in later["subject"])):
+            if REVERT_SUBJECT.search(later["subject"]) and (re.search(rf"#{pr['number']}(?!\d)", later["subject"]) or (pr["title"] and f'"{pr["title"]}' in later["subject"])):
                 revert = True
         prs.append({"date": day, "followed_fix": fix, "followed_revert": revert, "eligible": horizon.date() <= today})
     return prs
@@ -198,7 +198,7 @@ def repo_prs(repo, span, today, seen):
 def follow_summary(prs):
     eligible = [p for p in prs if p["eligible"]]
     fixed, reverted = sum(p["followed_fix"] for p in eligible), sum(p["followed_revert"] for p in eligible)
-    return {"merged_prs": len(prs), "eligible_prs": len(eligible), "followed_by_possible_fix": fixed, "followed_by_revert": reverted,
+    return {"merged_prs": len(prs), "reverted_before_eligible": sum(p["followed_revert"] for p in prs if not p["eligible"]), "eligible_prs": len(eligible), "followed_by_possible_fix": fixed, "followed_by_revert": reverted,
             "possible_fix_share": round(fixed / len(eligible), 4) if eligible else None,
             "revert_share": round(reverted / len(eligible), 4) if eligible else None}
 
@@ -317,7 +317,9 @@ def markdown(r):
         lines.append(f"| {label} | {c['repos']} | {c.get('commits', 0)} | {c.get('prs', 0)} | {c['prs_per_active_day']} | {c['rework_share']} | {c['owner_messages_per_pr']} |")
     last = r["last_200_eligible_prs"]
     lines += ["", f"Last {LAST_N} eligible PRs (merged at least {FOLLOW_DAYS} days ago): {last['eligible_prs']} counted, "
-                  f"{last['followed_by_revert']} followed by a revert (share {last['revert_share']}) against the {REVERT_LINE:.1%} line"
+                  f"{last['followed_by_revert']} followed by a revert (share {last['revert_share']}) against the {REVERT_LINE:.1%} line; "
+                  f"a fix or revert touching the same files followed {last['followed_by_possible_fix']} (share {last['possible_fix_share']}, noisy); "
+                  f"{last['reverted_before_eligible']} younger PR(s) already reverted"
                   + ("" if last["enough_prs"] else f"; fewer than {LAST_N} exist, so the line is not judged")]
     return "\n".join(lines)
 
@@ -403,6 +405,7 @@ def self_test():
                                                   ("2026-11-20", "Add B (#2)", "b.txt"), ("2026-11-21", "fix other", "c.txt"),
                                                   ("2026-11-20", "Add C (#3)", "d.txt"), ("2026-11-29", "fix D", "d.txt"),
                                                   ("2026-11-20", "Add E (#4)", "e.txt"), ("2026-11-23", "Revert \"Add E\"", "e.txt"),
+                                                  ("2026-11-24", "Revert \"Zed (#12)\"", "g.txt"),
                                                   ("2026-11-30", "Add F (#5)", "f.txt")]):
             (repo / name).write_text(f"{n}")
             run("add", ".")
@@ -413,6 +416,7 @@ def self_test():
         expect("follow-ups: a fix on the same file", [p["followed_fix"] for p in prs], [True, False, False, True, False])
         expect("follow-ups: a revert on the same file", [p["followed_revert"] for p in prs], [False, False, False, True, False])
         sm = follow_summary(prs)
+        expect("follow-ups: #12 in a revert is not #1", prs[0]["followed_revert"], False)
         expect("PR identity: a squash subject", pr_identity("Add A (#12)", ""), ("12", "Add A"))
         expect("PR identity: a merge commit takes its title from the body", pr_identity("Merge pull request #7 from x/y", "\nFix the thing\n"), ("7", "Fix the thing"))
         expect("PR identity: a plain commit is no PR", pr_identity("Revert \"x\"", ""), (None, None))

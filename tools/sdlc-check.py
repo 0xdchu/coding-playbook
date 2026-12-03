@@ -964,12 +964,12 @@ def guardrails(text, top):
         entry = entries[n]
         path = re.search(r"->\s*`([^`]+)`", entry)
         if path:
-            raw = path[1]
+            raw = path[1].split("::")[0]  # a test id `tests/x.py::test_y` names its file
             if Path(raw).is_absolute() or ".." in Path(raw).parts or not (top / raw).exists():
                 gaps.append(f"guardrail {n} names `{raw}`, which is not a path in the repo")
-        elif re.search(r"\bnone\s*:\s*\S", entry, re.I):
+        elif re.search(r"(?:^|->)\s*none\s*:\s*\S", entry, re.I):
             continue
-        elif re.search(r"\bnone\b", entry, re.I):
+        elif re.search(r"(?:^|->)\s*none\b", entry, re.I):
             gaps.append(f"guardrail {n} says none with no reason (`none: <reason>`)")
         else:
             gaps.append(f"guardrail {n} names no rule, test or check (`-> `<path>``) and gives no `none: <reason>`")
@@ -1016,14 +1016,20 @@ def redgreen(plan_path, base=None):
         if not tests or not cmd or bad:
             gaps.append(f"redgreen proof {n}: needs test paths that exist in the repo and a command ({', '.join(bad) or 'none given'})")
             continue
-        with tempfile.TemporaryDirectory() as tmp:
-            old = Path(tmp)
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmp2:
+            old, new = Path(tmp), Path(tmp2)
             archive = subprocess.Popen(["git", "-C", str(top), "archive", "--format=tar", mb], stdout=subprocess.PIPE)
             unpack = subprocess.run(["tar", "-x", "-C", str(old)], stdin=archive.stdout, capture_output=True)
             archive.stdout.close()
             if archive.wait() != 0 or unpack.returncode != 0:
                 gaps.append(f"redgreen proof {n}: could not copy the merge base {mb[:10]}")
                 continue
+            listed = git(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+            for rel in filter(None, listed):  # the branch's files, copied so both runs see the same tree (no .git, no ignored files)
+                src = top / rel
+                if src.is_file() and not src.is_symlink():
+                    (new / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, new / rel)
             for x in tests:
                 src, dst = top / x, old / x
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -1032,9 +1038,11 @@ def redgreen(plan_path, base=None):
                 else:
                     shutil.copy2(src, dst)
             for name in ("node_modules", ".venv", "venv"):
-                if (top / name).is_dir() and not (old / name).exists():
-                    (old / name).symlink_to(top / name, target_is_directory=True)
+                for tree in (old, new):
+                    if (top / name).is_dir() and not (tree / name).exists():
+                        (tree / name).symlink_to(top / name, target_is_directory=True)
             red, red_out = run_in(cmd, old, limit)
+            green, green_out = (None, "") if red in (None, 0) or red in CRASH_EXITS else run_in(cmd, new, limit)
         tail = " ".join(red_out.split())[-160:]
         if red is None:
             gaps.append(f"redgreen proof {n}: `{cmd}` took over {limit} s on the merge base")
@@ -1043,7 +1051,6 @@ def redgreen(plan_path, base=None):
         elif red == 0:
             gaps.append(f"redgreen proof {n}: `{cmd}` passes on the merge base with the branch's tests, so it does not show the bug")
         else:
-            green, green_out = run_in(cmd, top, limit)
             if green is None:
                 gaps.append(f"redgreen proof {n}: `{cmd}` took over {limit} s on the branch")
             elif green != 0:
@@ -1760,6 +1767,8 @@ def self_test():
         expect("redgreen: a test that fails on the branch", [g[:62] for g in gaps], ["redgreen proof 1: `python3 test_fail.py` fails on the branch (exit"])
         gaps = proof("a (redgreen: test_add.py; no-such-command-xyz test_add.py)")[1]
         expect("redgreen: a crash of the command is no red", [g[:58] for g in gaps], ["redgreen proof 1: `no-such-command-xyz test_add.py` could no"])
+        gaps = proof("a (redgreen: test_add.py; test -e .git)")[1]
+        expect("redgreen: a failure of the environment alone is no proof", [g[:48] for g in gaps], ["redgreen proof 1: `test -e .git` fails on the branch"])
         gaps = proof("a (redgreen: test_missing.py; python3 test_missing.py)")[1]
         expect("redgreen: a missing test path", [g[:60] for g in gaps], ["redgreen proof 1: needs test paths that exist in the repo and"])
         notes, gaps, count = proof("no marker here")
@@ -1774,6 +1783,9 @@ def self_test():
                           [x for x in converge(plan, "main")[1] if x.startswith("guardrail") or "Guardrails" in x])[1]
         expect("guardrails: a path that exists, and none with a reason", g("1. an issue -> `calc.py`\n2. none: a one-off typo\n"), [])
         expect("guardrails: a missing path", g("1. an issue -> `nope.py`\n"), ["guardrail 1 names `nope.py`, which is not a path in the repo"])
+        expect("guardrails: a none inside the issue text is no waiver", g("1. parse returns None: the caller crashes\n"),
+               ["guardrail 1 names no rule, test or check (`-> `<path>``) and gives no `none: <reason>`"])
+        expect("guardrails: a test id names its file", g("1. an issue -> `calc.py::test_add`\n"), [])
         expect("guardrails: none with no reason", g("1. none\n"), ["guardrail 1 says none with no reason (`none: <reason>`)"])
         expect("guardrails: an entry with neither", g("1. we will be careful\n"),
                ["guardrail 1 names no rule, test or check (`-> `<path>``) and gives no `none: <reason>`"])
