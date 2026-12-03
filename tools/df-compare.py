@@ -439,6 +439,10 @@ def self_test():
         expect("ready: 200 PRs, 2 reverted is above the line", ready(fake(200, 2))[0], 1)
         expect("ready: 199 PRs is not enough", (ready(fake(199, 0))[0], "not enough PRs" in ready(fake(199, 0))[1]), (1, True))
         expect("ready: no merged PRs", ready(fake(0, 0))[0], 1)
+        empty = tmp / "empty-root"
+        empty.mkdir()
+        cli = subprocess.run([sys.executable, __file__, "--ready", "--roots", str(empty), "--hil", str(tmp / "none.jsonl")], capture_output=True, text=True)
+        expect("ready: the command line with no repo is exit 2", (cli.returncode, "no repo" in cli.stdout), (2, True))
         expect("ready: no repo scanned", ready(fake(200, 0, repos=0))[0], 2)
         expect("last 200: too few PRs to judge", (r["last_200_eligible_prs"]["enough_prs"], r["last_200_eligible_prs"]["within_line"]), (False, None))
         expect("last 200: the markdown says so", "fewer than 200 exist" in markdown(r), True)

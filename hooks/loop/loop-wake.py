@@ -31,7 +31,10 @@ next one forks its source again. Then, in this order:
      is no longer held), a budget of $20 at most (LOOP_WAKE_RUN_USD) is reserved in the day's ledger, and
      `claude -p --resume <old> --fork-session --session-id <new> --settings <boundary>` runs in a systemd unit named
      after the run (MemoryMax=8G, RuntimeMaxSec up to the run's time limit), in the session's own working directory and
-     model, in its mode, with `--max-budget-usd` = that budget; the ticket is told. A fork, never a second writer.
+     model, in its mode, with `--max-budget-usd` = that budget; the ticket is told. A fork, never a second writer. The session
+     runs inside bubblewrap (CPB-27): files read-only except the run's work tree, the repo's shared git folder, ~/.claude,
+     ~/.claude.json and ~/.cache, an empty /tmp, its own processes; a probe at each wake must prove it, or no wake
+     (LOOP_WAKE_SANDBOX=off turns it off, and the wake lines say so).
 The child turns the reservation into the CLI's `total_cost_usd` in the ledger (~/.claude/1prompt-runs/.wake-spend.json),
 on the reservation's day; killed first, or with no cost in the CLI's output, the whole reservation stays spent. It adds the cost to the run (`wake_cost`) and appends one line to
 `<git dir>/1prompt-wake.log` (never the session's output to the ticket). Ticket comments wait for plane.py (30 s at
@@ -196,10 +199,10 @@ def sandbox_off():
     return os.environ.get("LOOP_WAKE_SANDBOX") == "off"
 
 
-def allowed_paths(cwd):
-    """The places a woken session may write (CPB-27): its work tree, the repo's shared git folder, its own config and
-    cache. A path that does not exist is left out."""
-    cwd = Path(cwd)
+def allowed_paths(top):
+    """The places a woken session may write (CPB-27): the run's work tree (`top` in the run file, not the transcript's
+    folder), the repo's shared git folder, its own config and cache. A path that does not exist is left out."""
+    cwd = Path(str(top))
     paths = [cwd]
     try:
         common = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -242,12 +245,16 @@ def sandbox_probe(cwd):
     if not (shutil.which("bwrap") or os.environ.get("LOOP_WAKE_BWRAP")):
         return False, "bwrap (bubblewrap) is not installed"
     allowed = allowed_paths(cwd)
+    home = Path.home().resolve()
+    for p in allowed:
+        if p == Path("/") or p == home or p in home.parents:
+            return False, f"{p} is too broad to be a work tree (it holds the whole home folder)"
     inside = outside = marker = None
     try:
         claude_dir().mkdir(parents=True, exist_ok=True)
         inside = Path(tempfile.mkdtemp(dir=claude_dir(), prefix=".sandbox-probe-in-"))
         outside = Path(tempfile.mkdtemp(dir=Path.home(), prefix=".loop-wake-probe-out-"))
-        fd, name = tempfile.mkstemp(prefix="loop-wake-probe-")
+        fd, name = tempfile.mkstemp(prefix="loop-wake-probe-", dir="/tmp")
         os.close(fd)
         marker = Path(name)
         cmd = sandbox_cmd(allowed, ["sh", "-c", PROBE, "probe", str(inside), str(outside), str(marker)])
@@ -409,11 +416,14 @@ def consider(hook, session, dry):
     runner = shutil.which("systemd-run")
     if not runner:  # the unit is what tells a later tick that the woken session still runs
         return f"{label}: systemd-run not found; not woken"
+    top = Path(str(run.get("top")))
+    if not top.is_dir():
+        return f"{label}: the run's work tree is gone; not woken"
     sandbox_note = ""
     if sandbox_off():
         sandbox_note = ", sandbox off"
     else:
-        ok, why = sandbox_probe(cwd)
+        ok, why = sandbox_probe(top)
         if not ok:
             return f"{label}: not woken: the sandbox cannot be proven ({why}); LOOP_WAKE_SANDBOX=off turns it off"
     if dry:
@@ -443,6 +453,8 @@ def consider(hook, session, dry):
                               f"--unit={UNIT}-{run.get('run_id')}-{n}", "-p", "MemoryMax=8G",
                               "-p", f"RuntimeMaxSec={seconds}", f"--working-directory={cwd}",
                               f"--setenv=PATH={os.environ.get('PATH', '')}", f"--setenv=HOME={Path.home()}",
+                              f"--setenv=LOOP_WAKE_SANDBOX={'off' if sandbox_off() else 'on'}",  # a transient unit sees only what it is given
+                              *([f"--setenv=LOOP_WAKE_BWRAP={os.environ['LOOP_WAKE_BWRAP']}"] if os.environ.get("LOOP_WAKE_BWRAP") else []),
                               "--", *child], capture_output=True, text=True, timeout=60)
     if out.returncode != 0:
         ledger_update(-budget, day)
@@ -534,7 +546,7 @@ def child(runfile, old, new, budget, day):
         prompt = PROMPT.format(top=run.get("top"), loop=loop, plan=Path(str(run.get("plan"))).name)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_CODE_", "CLAUDECODE"))}
         if not sandbox_off():
-            args = sandbox_cmd(allowed_paths(cwd), args)
+            args = sandbox_cmd(allowed_paths(run.get("top")), args)
             if args is None:
                 ledger_update(-reserved, day)
                 raise RuntimeError("bwrap not found")
@@ -650,7 +662,12 @@ with open({str(tmp / 'units.jsonl')!r}, "a") as f:
 if os.environ.get("FAKE_SYSTEMD_FAIL"):
     sys.exit("Failed to start transient service unit")
 cwd = [a.split("=", 1)[1] for a in args if a.startswith("--working-directory=")][0]
-sys.exit(subprocess.run(args[args.index("--") + 1:], cwd=cwd).returncode)
+env = {{k: v for k, v in os.environ.items() if not k.startswith("LOOP_WAKE_")}}  # a transient unit sees only what it is given
+for a in args:
+    if a.startswith("--setenv="):
+        k, _, v = a[len("--setenv="):].partition("=")
+        env[k] = v
+sys.exit(subprocess.run(args[args.index("--") + 1:], cwd=cwd, env=env).returncode)
 """)
         (bin_ / "systemctl").write_text(f"""#!/bin/sh\necho "$@" >> {tmp / 'systemctl.log'}\n"""
                                         """case "$*" in *list-units*) [ -n "$FAKE_UNIT_ACTIVE" ] && echo "$FAKE_UNIT_ACTIVE loaded active running x";;\n"""
@@ -665,12 +682,16 @@ if os.environ.get("FAKE_BWRAP_FAIL"):
     sys.exit("bwrap: No permissions to create new namespace")
 binds = [opts[j + 1] for j, x in enumerate(opts) if x == "--bind"]
 shim = tempfile.mkdtemp()
-for name, body in (("touch", "import os, sys\\np = os.path.realpath(sys.argv[1])\\nif not any(p == b or p.startswith(b + '/') for b in os.environ['FAKE_BINDS'].split(':')):\\n    sys.exit('Read-only file system')\\nopen(p, 'a').close()\\n"),
-                   ("ls", "import os, sys\\np = os.path.realpath(sys.argv[1])\\nsys.exit(0 if os.path.exists(p) and not (p.startswith('/tmp/') and not any(p == b or p.startswith(b + '/') for b in os.environ['FAKE_BINDS'].split(':'))) else 2)\\n")):
+open_mode = bool(os.environ.get("FAKE_BWRAP_OPEN"))
+for name, body in (("touch", "import os, sys\\np = os.path.realpath(sys.argv[1])\\nif not any(p == b or p.startswith(b.rstrip('/') + '/') for b in os.environ['FAKE_BINDS'].split(':')):\\n    sys.exit('Read-only file system')\\nopen(p, 'a').close()\\n"),
+                   ("ls", "import os, sys\\np = os.path.realpath(sys.argv[1])\\nsys.exit(0 if os.path.exists(p) and not (p.startswith('/tmp/') and not any(p == b or p.startswith(b.rstrip('/') + '/') for b in os.environ['FAKE_BINDS'].split(':'))) else 2)\\n")):
     open(os.path.join(shim, name), "w").write("#!" + sys.executable + "\\n" + body)
     os.chmod(os.path.join(shim, name), 0o755)
-env = dict(os.environ, PATH=shim + ":" + os.environ["PATH"], FAKE_BINDS=":".join(binds))
-sys.exit(subprocess.run(cmd, env=env).returncode)
+env = dict(os.environ, PATH=shim + ":" + os.environ["PATH"], FAKE_BINDS=":".join(binds + (["/"] if open_mode else [])))
+code = subprocess.run(cmd, env=env).returncode
+import shutil
+shutil.rmtree(shim, ignore_errors=True)
+sys.exit(code)
 """)
         comments = tmp / "comments.log"
         (repo / "tools" / "plane.py").write_text(f"import sys\nopen({str(comments)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n")
@@ -807,10 +828,32 @@ sys.exit(subprocess.run(cmd, env=env).returncode)
         binds = [opts[j + 1] for j, x in enumerate(opts) if x == "--bind"]
         if "woken as session" not in out or len(records) != 2 or opts[:3] != ["--ro-bind", "/", "/"] or "--unshare-pid" not in opts \
                 or ["--tmpfs", "/tmp"] != opts[opts.index("--tmpfs"):opts.index("--tmpfs") + 2] \
-                or str(repo) not in binds or str(home / ".claude") not in binds or any(b.startswith(str(tmp / "bin")) for b in binds):
+                or set(binds) != {str(repo), str(repo / ".git"), str(home / ".claude")} \
+                or ["--die-with-parent"] != [x for x in opts if x == "--die-with-parent"] \
+                or ["--dev", "/dev"] != opts[opts.index("--dev"):opts.index("--dev") + 2] or ["--proc", "/proc"] != opts[opts.index("--proc"):opts.index("--proc") + 2]:
             failures.append(f"the woken session did not run in the sandbox (a probe, then the session) with the allowed places: {out!r} {records}")
         if str(repo / ".git") not in binds:
             failures.append(f"the repo's git folder is not writable in the sandbox: {binds}")
+        # the allowed tree is the run's `top`, not the transcript's folder
+        setup()
+        transcript_file = project / f"{old}.jsonl"
+        transcript_file.write_text(json.dumps({"type": "user", "cwd": str(tmp)}) + "\n" + json.dumps({"type": "assistant", "message": {"model": "claude-haiku-5-5"}}) + "\n")
+        os.utime(transcript_file, (time.time() - 7200, time.time() - 7200))
+        (tmp / "bwrap.jsonl").unlink(missing_ok=True)
+        out = tick_()
+        binds = [r[j + 1] for r in (json.loads(x) for x in lines(tmp / "bwrap.jsonl")) for j, x in enumerate(r) if x == "--bind"]
+        if "woken as session" not in out or str(tmp) in binds or str(repo) not in binds:
+            failures.append(f"a session whose transcript folder is not the run's work tree got another tree writable: {out!r} {binds}")
+        setup()
+        expect_no_wake("a sandbox that is open (writes outside land)", has="not refused", FAKE_BWRAP_OPEN="1")
+        setup()
+        out = tick_(LOOP_WAKE_SANDBOX="off", FAKE_BWRAP_FAIL="1")  # the unit gets the setting through --setenv: off means no wrapping inside the session too
+        if "woken as session" not in out or json.loads(ledger.read_text()).get(day) != 0.25:
+            failures.append(f"with the sandbox off and a broken bwrap the session did not run unwrapped: {out!r}")
+        setup()
+        out = subprocess.run([sys.executable, __file__, "sandbox-probe"], env=env, cwd=home, capture_output=True, text=True)
+        if out.returncode != 1 or "too broad" not in out.stdout:
+            failures.append(f"a work tree that holds the home folder passed the probe: {out.stdout}{out.stderr}")
         setup()
         out = expect_no_wake("a sandbox that fails its probe", has="the sandbox cannot be proven", FAKE_BWRAP_FAIL="1")
         if (home / ".claude" / "1prompt-runs" / ".wake-spend.json").exists():
@@ -1132,9 +1175,10 @@ def main():
     if len(args) == 6 and args[0] == "child":
         return child(*args[1:])
     if args == ["sandbox-probe"]:
-        ok, message = sandbox_probe(os.getcwd())
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip() or os.getcwd()
+        ok, message = sandbox_probe(top)
         print(f"{'PASS' if ok else 'FAIL'}: sandbox-probe, {message}")
-        print("allowed writes: " + ", ".join(str(p) for p in allowed_paths(os.getcwd())))
+        print("allowed writes: " + ", ".join(str(p) for p in allowed_paths(top)))
         return 0 if ok else 1
     if args in (["pause"], ["resume"]):
         runs = claude_dir() / "1prompt-runs"
