@@ -699,7 +699,9 @@ print(data[ep])
                                                   ("2026-11-30", "Add Y (#9)", "y.py"), ("2026-12-01", "fix Y (#10)", "y.py"),
                                                   ("2026-11-20", "fix: Z (#11)", "z.py"), ("2026-11-21", "fix: Z again (#11)", "z.py"),
                                                   ("2026-11-23", "fix: H third (#14)", "h.py"),
-                                                  ("2026-11-20", "Add W1 (#30)", "w.py"), ("2026-11-21", "Add W2 (#31)", "w.py"), ("2026-11-22", "fix: W (#32)", "w.py")]):
+                                                  ("2026-11-20", "Add W1 (#30)", "w.py"), ("2026-11-21", "Add W2 (#31)", "w.py"), ("2026-11-22", "fix: W (#32)", "w.py"),
+                                                  ("2026-11-13", "Add V (#40)", "v.py"), ("2026-11-22", "fix: V nine days later (#41)", "v.py"),
+                                                  ("2026-11-13", "Add U (#42)", "u.py"), ("2026-11-19", "fix: U six days later (#43)", "u.py")]):
             (ff / name).write_text(f"{n}")
             frun("add", ".")
             frun("commit", "-qm", subject, env={"GIT_AUTHOR_DATE": f"{day}T10:00:{n:02d}Z", "GIT_COMMITTER_DATE": f"{day}T10:00:{n:02d}Z", "PATH": "/usr/bin:/bin"})
@@ -720,11 +722,13 @@ print(data[ep])
         expect("fix-forward: the PR's own unnumbered review fix does not", fprs["3"], False)
         nearest = {p["number"]: p["followed_fix_nearest"] for p in fall}
         expect("fix-forward: one fix PR follows both earlier PRs on its file, but is attributed to the nearest one only", (fprs["30"], fprs["31"], nearest["30"], nearest["31"]), (True, True, False, True))
-        expect("fix-forward: the nearest-attributed count is the PRs that are the nearest of some fix", (follow_summary(fall)["followed_by_nearest_fix"], follow_summary(fall)["nearest_fix_share"]), (4, round(4 / 15, 4)))
+        expect("fix-forward: the nearest-attributed count is the PRs that are the nearest of some fix", (follow_summary(fall)["followed_by_nearest_fix"], follow_summary(fall)["nearest_fix_share"]), (5, round(5 / 19, 4)))
+        expect("fix-forward: a fix nine days later credits nobody, one six days later does", (nearest["40"], fprs["40"], nearest["42"], fprs["42"]), (False, False, True, True))
+        expect("fix-forward: no eligible PR gives a blank nearest share, never zero", follow_summary([])["nearest_fix_share"], None)
         expect("fix-forward: hours to the first fix-forward, blank when none", ({p["number"]: p["fix_hours"] for p in fall}["1"], {p["number"]: p["fix_hours"] for p in fall}["3"]), (24.0, None))
         expect("fix-forward: a title that does not start with fix does not", fprs["5"], False)
         expect("fix-forward: a fix to a document does not", fprs["7"], False)
-        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (5, 15))
+        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (6, 19))
         mk = lambda fix, hours=None, eligible=True: {"eligible": eligible, "followed_fix_pr": fix, "fix_hours": hours}
         spread = fix_forward_spread([[mk(True, 1), mk(True, 2), mk(True, 24), mk(True, 30), mk(False)], [mk(True, 5), mk(False), mk(False), mk(False)],
                                      [mk(False), mk(False)], [mk(True, 1, eligible=False)]])
@@ -739,6 +743,7 @@ print(data[ep])
             return {"repos_scanned": repos, "last_200_eligible_prs": {"eligible_prs": n, "followed_by_revert": reverted, "followed_by_fix_pr": 3, "fix_pr_share": 0.015, "followed_by_nearest_fix": 2, "nearest_fix_share": 0.01,
                     "revert_share": (reverted / n if n else None), "enough_prs": n >= LAST_N}}
         expect("fix-forward: the READY line shows the count and says it is not a gate", ("shown, not gated" in ready(fake(200, 0))[1], "1.5%" in ready(fake(200, 0))[1]), (True, True))
+        expect("fix-forward: the ready line shows the nearest count and calls the first one the generous bound", ("the generous bound; attributed to the nearest earlier PR only 2, share 1.0%" in ready(fake(200, 0))[1]), True)
         expect("ready: 200 PRs, none reverted", ready(fake(200, 0))[0], 0)
         expect("ready: 200 PRs, 1 reverted is exactly 0.5 %", ready(fake(200, 1))[0], 0)
         expect("ready: 200 PRs, 2 reverted is above the line", ready(fake(200, 2))[0], 1)
@@ -764,7 +769,7 @@ def ready(result):
     if not result.get("repos_scanned"):
         return 2, "cannot run: no repo was scanned"
     counted = f"{last['eligible_prs']} eligible PRs counted, {last['followed_by_revert']} reverted within {FOLLOW_DAYS} days"
-    fixfwd = f"a later PR fixing or reverting the same files followed {last['followed_by_fix_pr']} of them (share {last['fix_pr_share']:.1%}; attributed to the nearest earlier PR only {last['followed_by_nearest_fix']}, share {last['nearest_fix_share']:.1%}; shown, not gated)" if last.get("fix_pr_share") is not None else "fix-forward share blank"
+    fixfwd = f"a later PR fixing or reverting the same files followed {last['followed_by_fix_pr']} of them (share {last['fix_pr_share']:.1%}, the generous bound; attributed to the nearest earlier PR only {last['followed_by_nearest_fix']}, share {last['nearest_fix_share']:.1%}; shown, not gated)" if last.get("fix_pr_share") is not None else "fix-forward share blank"
     if not last["enough_prs"]:
         return 1, f"NOT READY: not enough PRs ({counted}; {LAST_N} needed); {fixfwd}"
     share = last["revert_share"]
