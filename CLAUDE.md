@@ -12,6 +12,7 @@ One row per job. `maint/check.py` fails when a file under `rules/`, `hooks/`, `t
 | Draw a plan's progress diagram | `tools/progress-diagram.py` |
 | Read the owner time log | `tools/hil-report.py` |
 | Check a deploy is healthy, or compare a refactor with the old code | `tools/canary-check.py`; `sdlc-check.py oracle <plan>` |
+| How long a PR takes from first commit to merge | `python3 tools/df-compare.py --lead-time` |
 | Is the dark factory ready (last 200 PRs, revert share) | `python3 tools/df-compare.py --ready` |
 | What a woken session can write | `python3 ~/.claude/hooks/loop/loop-wake.py sandbox-probe` |
 | Stop every unattended wake | `python3 ~/.claude/hooks/loop/loop-wake.py pause` (`resume` lifts it) |
