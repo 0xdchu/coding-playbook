@@ -57,8 +57,10 @@
       "reverted_before_eligible": 0,
       "eligible_prs": 381,
       "followed_by_possible_fix": 127,
+      "followed_by_fix_pr": 9,
       "followed_by_revert": 0,
       "possible_fix_share": 0.3333,
+      "fix_pr_share": 0.0236,
       "revert_share": 0.0
     }
   },
@@ -109,8 +111,10 @@
       "reverted_before_eligible": 1,
       "eligible_prs": 433,
       "followed_by_possible_fix": 222,
+      "followed_by_fix_pr": 15,
       "followed_by_revert": 0,
       "possible_fix_share": 0.5127,
+      "fix_pr_share": 0.0346,
       "revert_share": 0.0
     }
   },
@@ -146,8 +150,10 @@
     "merged_prs": 200,
     "eligible_prs": 200,
     "followed_by_possible_fix": 111,
+    "followed_by_fix_pr": 5,
     "followed_by_revert": 0,
     "possible_fix_share": 0.555,
+    "fix_pr_share": 0.025,
     "revert_share": 0.0,
     "line": 0.005,
     "within_line": true,
@@ -156,12 +162,12 @@
   "lead_time": {
     "exit": 0,
     "asked": 100,
-    "candidates": 1148,
+    "candidates": 1153,
     "measured": 100,
     "not_read": 0,
     "not_started_in_time": 0,
     "repos_skipped": 1,
-    "median_hours": 0.04,
+    "median_hours": 0.05,
     "p90_hours": 1.59
   }
 }
