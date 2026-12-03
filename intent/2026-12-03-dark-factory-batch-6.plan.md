@@ -31,6 +31,6 @@ Design: not needed: one predicate in `repo_prs` and one more field in `follow_su
 3. `python3 maint/check.py` passes, `python3 tools/sdlc-check.py map .` reports 0 gaps. (O1, O2, O3)
 
 ## Result
-1. PASS, `df-compare.py --self-test`: a later PR fixing the same code file counts; the PR's own review-fix commit, a doc-only fix and a subject not starting with fix do not; the READY line shows the share and "shown, not gated". Mutations by hand: dropping the document test and the leading-word test each fail the self-test; dropping the own-number test does not (hypothetical: a commit with the PR's own number after the PR).
-2. PASS, real run: last 200 eligible PRs, 5 fix-forwards (2.5 %), 0 reverted; before 9 of 381 (2.4 %), after 15 of 433 (3.5 %); the JSON is rebuilt and the report cites the share with its limits.
+1. PASS, `df-compare.py --self-test`: a later PR fixing the same code file counts; the PR's own unnumbered review fix, a title not starting with fix, a doc-only fix, the same PR number listed twice and a PR younger than 7 days (not eligible) do not; every ready line (READY, NOT READY, not enough) carries "shown, not gated". Mutations by hand, all fail the self-test: no number test, title test matching anywhere, no document test, share over all PRs, no same-number test.
+2. PASS, real run: last 200 eligible PRs 15 fix-forwards (7.5 %), 0 reverted; before 19 of 381 (5.0 %), after 62 of 433 (14.3 %); the JSON is rebuilt and the report states the rise, the share's limits and that it does not mean the fixes were for defects the factory introduced.
 3. PASS, `maint/check.py`, `sdlc-check.py map .` 0 gaps.

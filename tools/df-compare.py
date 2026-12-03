@@ -208,9 +208,9 @@ def repo_prs(repo, span, today, seen):
                 break
             if later["files"] & pr["files"]:
                 fix = fix or bool(REWORK_SUBJECT.search(later["subject"]))
-            # a fix-forward: a later PR (its own number, so not this PR's review-fix commits) whose subject starts with fix
+            # a fix-forward: a later PR (another number: a PR's own commits, or the same PR listed twice, are not a later PR) whose title starts with fix
             # or revert and that changes a code file this PR changed (a document is changed by nearly every PR)
-            if (later["number"] is not None and later["number"] != pr["number"] and FIX_FORWARD_SUBJECT.search(later["subject"])
+            if (later["number"] is not None and later["number"] != pr["number"] and FIX_FORWARD_SUBJECT.search(later["title"] or later["subject"])
                     and any(not is_document(f) for f in later["files"] & pr["files"])):
                 fix_pr = True
             if reverts_pr(later["subject"], pr["number"], pr["title"]):
@@ -643,15 +643,22 @@ print(data[ep])
         frun("config", "user.email", "t@example.com")
         frun("config", "user.name", "t")
         for n, (day, subject, name) in enumerate([("2026-11-20", "Add H (#1)", "h.py"), ("2026-11-20", "fix H review", "h.py"), ("2026-11-21", "fix(h): H again (#2)", "h.py"),
-                                                  ("2026-11-20", "Add I (#3)", "i.py"), ("2026-11-21", "fix: I docs only (#4)", "i.md"),
-                                                  ("2026-11-20", "Add J (#5)", "j.py"), ("2026-11-21", "Prefixfix of J (#6)", "j.py"),
-                                                  ("2026-11-20", "Add K (#7)", "k.md"), ("2026-11-21", "fix K (#8)", "k.md")]):
+                                                  ("2026-11-20", "Add A (#3)", "a.py"), ("2026-11-21", "fix A review", "a.py"),
+                                                  ("2026-11-20", "Add J (#5)", "j.py"), ("2026-11-21", "Apply fix to J (#6)", "j.py"),
+                                                  ("2026-11-20", "Add K (#7)", "k.md"), ("2026-11-21", "fix K (#8)", "k.md"),
+                                                  ("2026-11-30", "Add Y (#9)", "y.py"), ("2026-12-01", "fix Y (#10)", "y.py"),
+                                                  ("2026-11-20", "fix: Z (#11)", "z.py"), ("2026-11-21", "fix: Z again (#11)", "z.py")]):
             (ff / name).write_text(f"{n}")
             frun("add", ".")
             frun("commit", "-qm", subject, env={"GIT_AUTHOR_DATE": f"{day}T10:00:{n:02d}Z", "GIT_COMMITTER_DATE": f"{day}T10:00:{n:02d}Z", "PATH": "/usr/bin:/bin"})
-        fprs = {p["number"]: p["followed_fix_pr"] for p in repo_prs(ff, AFTER, dt.date(2026, 12, 3), set())}
-        expect("fix-forward: a later PR fixing the same code file counts, its own review fix and a doc-only or non-leading fix do not",
-               (fprs["1"], fprs["3"], fprs["5"], fprs["7"]), (True, False, False, False))
+        fall = repo_prs(ff, AFTER, dt.date(2026, 12, 3), set())
+        fprs = {p["number"]: p["followed_fix_pr"] for p in fall}
+        expect("fix-forward: the same PR number twice is not a later PR", [p["followed_fix_pr"] for p in fall if p["number"] == "11"], [False, False])
+        expect("fix-forward: a later PR fixing the same code file counts", fprs["1"], True)
+        expect("fix-forward: the PR's own unnumbered review fix does not", fprs["3"], False)
+        expect("fix-forward: a title that does not start with fix does not", fprs["5"], False)
+        expect("fix-forward: a fix to a document does not", fprs["7"], False)
+        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (1, 9))
         def fake(n, reverted, repos=1):
             return {"repos_scanned": repos, "last_200_eligible_prs": {"eligible_prs": n, "followed_by_revert": reverted, "followed_by_fix_pr": 3, "fix_pr_share": 0.015,
                     "revert_share": (reverted / n if n else None), "enough_prs": n >= LAST_N}}
@@ -659,6 +666,7 @@ print(data[ep])
         expect("ready: 200 PRs, none reverted", ready(fake(200, 0))[0], 0)
         expect("ready: 200 PRs, 1 reverted is exactly 0.5 %", ready(fake(200, 1))[0], 0)
         expect("ready: 200 PRs, 2 reverted is above the line", ready(fake(200, 2))[0], 1)
+        expect("fix-forward: every ready line carries the share", all("shown, not gated" in ready(fake(n, r))[1] for n, r in ((200, 0), (200, 5), (199, 0))), True)
         expect("ready: 199 PRs is not enough", (ready(fake(199, 0))[0], "not enough PRs" in ready(fake(199, 0))[1]), (1, True))
         expect("ready: no merged PRs", ready(fake(0, 0))[0], 1)
         empty = tmp / "empty-root"
@@ -680,12 +688,13 @@ def ready(result):
     if not result.get("repos_scanned"):
         return 2, "cannot run: no repo was scanned"
     counted = f"{last['eligible_prs']} eligible PRs counted, {last['followed_by_revert']} reverted within {FOLLOW_DAYS} days"
+    fixfwd = f"a later PR fixing or reverting the same files followed {last['followed_by_fix_pr']} of them (share {last['fix_pr_share']:.1%}, shown, not gated)" if last.get("fix_pr_share") is not None else "fix-forward share blank"
     if not last["enough_prs"]:
-        return 1, f"NOT READY: not enough PRs ({counted}; {LAST_N} needed)"
+        return 1, f"NOT READY: not enough PRs ({counted}; {LAST_N} needed); {fixfwd}"
     share = last["revert_share"]
     if share > REVERT_LINE:
-        return 1, f"NOT READY: {counted}, share {share:.2%} is above {REVERT_LINE:.1%}"
-    return 0, f"READY: {counted}, share {share:.2%} is at or below {REVERT_LINE:.1%} (the gate counts a Revert that names the PR); a later PR fixing or reverting the same files followed {last['followed_by_fix_pr']} of them (share {last['fix_pr_share']:.1%}, shown, not gated)"
+        return 1, f"NOT READY: {counted}, share {share:.2%} is above {REVERT_LINE:.1%}; {fixfwd}"
+    return 0, f"READY: {counted}, share {share:.2%} is at or below {REVERT_LINE:.1%} (the gate counts a Revert that names the PR); {fixfwd}"
 
 
 def main(argv):
