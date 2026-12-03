@@ -1,4 +1,4 @@
-status: building # draft → planned → building → verified
+status: verified # draft → planned → building → verified
 
 # Plan: dark factory gates (CPB-24)
 
@@ -47,7 +47,7 @@ Evidence marker: a Proof item ends with `(evidence: <path>)`, repo-relative; `co
 ## Proof
 
 1. `node skills/runtime-verify/scripts/self-test.mjs`: a passing scenario writes screenshot, console and network logs and exits 0; a console error, a failed `console.assert`, a failing request, a failed `expectText`, a wrong URL, an error that arrives after the last step (a late fetch, a timer), and an error in a second tab each exit 1 and are named in the log; no Playwright and a Chromium that cannot start exit 2 and leave no old `report.md`. Removing the settle step makes the late cases fail (mutation check, run once by hand). (O1, O2) (evidence: evidence/dark-factory-gates)
-2. `python3 tools/sdlc-check.py --self-test`: evidence present passes; missing, empty, `.`, symlinked out of the repo, git-ignored, a report that says FAIL, and an `evidence:` written outside parentheses each fail; a marker in any letter case is read; an intent dated 2026-12-03 or later with UI states and no evidence fails; an older plan still passes. (O3)
+2. `python3 tools/sdlc-check.py --self-test`: evidence present passes; missing, empty, `.`, symlinked out of the repo, git-ignored, a report that says FAIL, and an evidence marker written without parentheses each fail; a marker in any letter case is read; an intent dated 2026-12-03 or later with UI states and no evidence fails; an older plan still passes. (O3)
 3. `python3 maint/check.py` passes, including the new skill, its triggers, the `df-compare.py` self-test and the CI workflow check (triggers, `maint/check.py`, `XDG_CONFIG_HOME` blanked). (O4, O5)
 4. Read `skills/shiip/SKILL.md` step 4 and `skills/sdlc/SKILL.md` Phase 4: both say where evidence goes and when to stop. (O4)
 5. `.github/workflows/check.yml` runs on `pull_request` and `push` and calls `maint/check.py`; the first run on this PR's branch after the `XDG_CONFIG_HOME` fix is green. (O5)
@@ -61,7 +61,7 @@ Evidence marker: a Proof item ends with `(evidence: <path>)`, repo-relative; `co
 2. PASS, `sdlc-check.py --self-test` with 11 evidence cases (missing, not-run item, outside the repo, present, any-case marker, outside the marker form, `.`, empty, report FAIL, symlink out, git-ignored) and the dated-UI cases.
 3. PASS, `maint/check.py`: 14 skills, the table, `df-compare.py` self-test, the workflow check.
 4. PASS, `skills/shiip/SKILL.md` step 4 "Evidence (CPB-24)" and `skills/sdlc/SKILL.md` Phase 4 first paragraph.
-5. not run: pending the CI run on the pushed fix (filled after it).
+5. PASS, `check` green on both runs of PR #54 after the `XDG_CONFIG_HOME` fix (push and pull_request), about 1 minute each.
 6. PASS, `df-compare.py --self-test`; `--json` wrote the JSON (45 repos, counts only).
 7. PASS, `docs/compare/dark-factory-2026-12-03.md` (target and source, method, groups, limits; no repo name: `grep` for the three private repo names finds none).
 8. PASS, `sdlc-check.py map .` 0 gaps; scratch-HOME install then `--check` exit 0.
