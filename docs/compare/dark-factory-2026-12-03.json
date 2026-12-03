@@ -61,7 +61,14 @@
       "followed_by_revert": 0,
       "possible_fix_share": 0.3333,
       "fix_pr_share": 0.0499,
-      "revert_share": 0.0
+      "revert_share": 0.0,
+      "fix_forward_spread": {
+        "repos_with_fix_forward": 4,
+        "top_repo_share_of_fix_forwards": 0.4737,
+        "share_without_top_repo": 0.028,
+        "within_24h_share": 0.9474,
+        "median_hours": 1.83
+      }
     }
   },
   "after": {
@@ -115,7 +122,14 @@
       "followed_by_revert": 0,
       "possible_fix_share": 0.5127,
       "fix_pr_share": 0.1432,
-      "revert_share": 0.0
+      "revert_share": 0.0,
+      "fix_forward_spread": {
+        "repos_with_fix_forward": 7,
+        "top_repo_share_of_fix_forwards": 0.5645,
+        "share_without_top_repo": 0.0691,
+        "within_24h_share": 0.8065,
+        "median_hours": 4.3
+      }
     }
   },
   "cross_project_after": {
@@ -162,12 +176,12 @@
   "lead_time": {
     "exit": 0,
     "asked": 100,
-    "candidates": 1154,
+    "candidates": 1157,
     "measured": 100,
     "not_read": 0,
     "not_started_in_time": 0,
     "repos_skipped": 1,
-    "median_hours": 0.04,
+    "median_hours": 0.03,
     "p90_hours": 1.59
   }
 }

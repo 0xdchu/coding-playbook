@@ -203,6 +203,7 @@ def repo_prs(repo, span, today, seen):
             continue
         horizon = pr["when"] + dt.timedelta(days=FOLLOW_DAYS)
         fix = revert = fix_pr = False
+        fix_hours = None
         for later in commits[i + 1:]:
             if later["when"] > horizon:
                 break
@@ -212,10 +213,12 @@ def repo_prs(repo, span, today, seen):
             # or revert and that changes a code file this PR changed (a document is changed by nearly every PR)
             if (later["number"] is not None and later["number"] != pr["number"] and FIX_FORWARD_SUBJECT.search(later["title"] or later["subject"])
                     and any(not is_document(f) for f in later["files"] & pr["files"])):
+                if not fix_pr:
+                    fix_hours = round((later["when"] - pr["when"]).total_seconds() / 3600, 2)
                 fix_pr = True
             if reverts_pr(later["subject"], pr["number"], pr["title"]):
                 revert = True
-        prs.append({"date": day, "followed_fix": fix, "followed_fix_pr": fix_pr, "followed_revert": revert, "eligible": horizon.date() <= today,
+        prs.append({"date": day, "followed_fix": fix, "followed_fix_pr": fix_pr, "fix_hours": fix_hours, "followed_revert": revert, "eligible": horizon.date() <= today,
                     "number": pr["number"], "merged": pr["when"]})
     return prs
 
@@ -228,6 +231,24 @@ def follow_summary(prs):
             "possible_fix_share": round(fixed / len(eligible), 4) if eligible else None,
             "fix_pr_share": round(fix_prs / len(eligible), 4) if eligible else None,
             "revert_share": round(reverted / len(eligible), 4) if eligible else None}
+
+
+def fix_forward_spread(per_repo):
+    """Where the fix-forwards come from (counts only, no repo name): `per_repo` is one list of PRs per repo. The share of all
+    fix-forwards held by the repo with most of them, the share of eligible PRs followed by a fix-forward without that repo,
+    and how fast the fixes came (share within 24 hours, median hours; nearest rank, as the lead time)."""
+    counted = [[p for p in prs if p["eligible"]] for prs in per_repo]
+    fixes = [sum(p["followed_fix_pr"] for p in prs) for prs in counted]
+    total, eligible = sum(fixes), sum(len(prs) for prs in counted)
+    hours = sorted(p["fix_hours"] for prs in counted for p in prs if p["followed_fix_pr"] and p["fix_hours"] is not None)
+    if not total:
+        return {"repos_with_fix_forward": 0, "top_repo_share_of_fix_forwards": None, "share_without_top_repo": None, "within_24h_share": None, "median_hours": None}
+    top = max(range(len(counted)), key=lambda i: fixes[i])
+    rest = eligible - len(counted[top])
+    return {"repos_with_fix_forward": sum(1 for f in fixes if f), "top_repo_share_of_fix_forwards": round(fixes[top] / total, 4),
+            "share_without_top_repo": round((total - fixes[top]) / rest, 4) if rest else None,
+            "within_24h_share": round(sum(h <= 24 for h in hours) / len(hours), 4) if hours else None,
+            "median_hours": percentile(hours, 0.5) if hours else None}
 
 
 def intent_count(repo):
@@ -386,7 +407,9 @@ def compute(roots, hil_path, before, after, cost_tool, today=None):
         log["messages_per_merged_pr"] = round(in_repos["messages"] / prs, 2) if prs else None
         log["owner_minutes_per_merged_pr"] = round(in_repos["owner_minutes_estimated"] / prs, 2) if prs else None
         seen_follow = set()
-        follow = follow_summary([p for r in repos for p in repo_prs(r, span, today, seen_follow)])
+        per_repo = [repo_prs(r, span, today, seen_follow) for r in repos]
+        follow = follow_summary([p for prs in per_repo for p in prs])
+        follow["fix_forward_spread"] = fix_forward_spread(per_repo)
         result[name] = {"owner_log": log, "cost": {**cost_by_day(span, cost_tool), "verification_lower_bound": reviewer_share(span, cost_tool)},
                         "git": rates(t, max(1, sum(p["active_days"] for p in per)), days_in(span)), "after_merge_7_days": follow}
     groups = {"chain": [], "plain": []}
@@ -453,6 +476,11 @@ def markdown(r):
     if r.get("lead_time"):
         lt = r["lead_time"]
         lines += [lead_time_line(lt["exit"], lt) + " (source: GitHub through gh, read only; the first commit's authored date)."]
+    for name in ("before", "after"):
+        sp = r[name]["after_merge_7_days"].get("fix_forward_spread")
+        if sp and sp["top_repo_share_of_fix_forwards"] is not None:
+            lines += ["", f"Fix-forwards, {name} period: {sp['repos_with_fix_forward']} repos have one; the repo with most holds {sp['top_repo_share_of_fix_forwards']:.1%} of them; "
+                          f"without it the share of PRs followed by one is {sp['share_without_top_repo']}; {sp['within_24h_share']:.1%} came within 24 hours (median {sp['median_hours']} h). Counts only; no repo is named."]
     last = r["last_200_eligible_prs"]
     lines += ["", f"Last {LAST_N} eligible PRs (merged at least {FOLLOW_DAYS} days ago): {last['eligible_prs']} counted, "
                   f"{last['followed_by_revert']} followed by a revert (share {last['revert_share']}) against the {REVERT_LINE:.1%} line; "
@@ -666,9 +694,17 @@ print(data[ep])
         expect("fix-forward: a later PR fixing the same code file counts", fprs["1"], True)
         expect("fix-forward: a PR merged by a merge commit counts by its title (the first line of the body)", fprs["20"], True)
         expect("fix-forward: the PR's own unnumbered review fix does not", fprs["3"], False)
+        expect("fix-forward: hours to the first fix-forward, blank when none", ({p["number"]: p["fix_hours"] for p in fall}["1"], {p["number"]: p["fix_hours"] for p in fall}["3"]), (24.0, None))
         expect("fix-forward: a title that does not start with fix does not", fprs["5"], False)
         expect("fix-forward: a fix to a document does not", fprs["7"], False)
         expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (2, 11))
+        mk = lambda fix, hours=None, eligible=True: {"eligible": eligible, "followed_fix_pr": fix, "fix_hours": hours}
+        spread = fix_forward_spread([[mk(True, 1), mk(True, 2), mk(True, 30), mk(False)], [mk(True, 5), mk(False), mk(False), mk(False)],
+                                     [mk(False), mk(False)], [mk(True, 1, eligible=False)]])
+        expect("fix-forward spread: counts, top repo, rest and speed", (spread["repos_with_fix_forward"], spread["top_repo_share_of_fix_forwards"], spread["share_without_top_repo"], spread["within_24h_share"], spread["median_hours"]), (2, 0.75, 0.1667, 0.75, 2))
+        expect("fix-forward spread: none gives blanks, never zero", fix_forward_spread([[mk(False)]])["top_repo_share_of_fix_forwards"], None)
+        expect("fix-forward spread: only the top repo leaves the rest blank", fix_forward_spread([[mk(True, 1)]])["share_without_top_repo"], None)
+        expect("fix-forward spread: reaches the report without a repo name", "fix_forward_spread" in json.dumps(r["after"]["after_merge_7_days"]), True)
         def fake(n, reverted, repos=1):
             return {"repos_scanned": repos, "last_200_eligible_prs": {"eligible_prs": n, "followed_by_revert": reverted, "followed_by_fix_pr": 3, "fix_pr_share": 0.015,
                     "revert_share": (reverted / n if n else None), "enough_prs": n >= LAST_N}}
