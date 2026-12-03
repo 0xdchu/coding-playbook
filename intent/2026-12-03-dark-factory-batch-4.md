@@ -1,5 +1,5 @@
 ---
-status: planned   # owner, 2026-12-03: "tiếp tục batch 4" (one-prompt run)
+status: shipped (PR #61)
 ---
 # Dark factory batch 4: sandbox for woken sessions, readiness check
 
