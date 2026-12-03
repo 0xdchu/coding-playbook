@@ -22,7 +22,7 @@ Per contributor that is about 48 PRs a month. Our one-owner setup merged about 7
 | Rework share (fix or revert commits) | 13 % | 14 % | git subjects |
 | Owner messages per active day | 56.0 | 62.5 | owner log |
 | Owner minutes per active day (estimated) | 162 | 234 | owner log |
-| Owner minutes per merged PR (estimated) | 8.9 | 9.0 | owner log, git |
+| Owner minutes per merged PR (estimated; messages of scanned repos only) | 4.2 | 5.5 | owner log, git |
 | Owner messages per merged PR (projects that are scanned repos only) | 1.28 | 1.42 | owner log, git |
 | Messages that are setup, incident, unblock or status | 18 % | 11 % | owner log |
 | Cost, USD per day with data | 67 (8 days) | 134 (21 days) | transcripts |
@@ -34,7 +34,7 @@ Per contributor that is about 48 PRs a month. Our one-owner setup merged about 7
 
 ## What it says
 1. **Speed: up about a third.** Merged PRs per active repo-day 2.51 to 3.34, and 457 to 781 a month. Repos with many intents merge about 2.5 times as many PRs per active day as notes and docs repos; that gap is mostly what the repos are.
-2. **The owner's effort per PR is flat.** About 9 minutes and 1.3 to 1.4 messages per merged PR before and after. The owner's day got longer (162 to 234 minutes) because there is more work in it. Fewer messages are setup, incidents or "where are we" (18 % to 11 %), and merge messages fell from 200 to 175 although there were more PRs.
+2. **The owner's effort per PR did not fall; it rose a little.** In scanned repos, messages per merged PR 1.28 to 1.42 (+11 %) and estimated minutes per merged PR 4.2 to 5.5 (+31 %), with the caution that minutes come from message gaps. The owner's whole day got longer (162 to 234 minutes) because there is more work in it. What did fall: messages that are setup, incidents or "where are we" (18 % to 11 %), and merge messages (200 to 175 although there were more PRs).
 3. **Revert rate is already about the target's 0.5 %.** 0.52 % before and 0.55 % after on 2 and 3 reverts: too few to say more than "same order as the target". A revert is only one kind of miss: the share of commits that fix or revert is 13 to 14 % and did not fall. The measure does not see a defect fixed forward with a commit not called a revert.
 4. **Volume is far from the talk's 11,000 a month, and it is not clear it should be compared.** 781 a month is a one-owner figure; the talk's is a 227-person team (about 48 PRs a person). Per person we are not behind; what the talk describes and we lack is below.
 5. **Cost: up, and not comparable.** The before figure rests on 8 days.
@@ -54,6 +54,6 @@ Per contributor that is about 48 PRs a month. Our one-owner setup merged about 7
 - Not a controlled trial. The periods differ in what was built and in the tools around the chain (models, hooks and skills changed in the same weeks); the project groups differ in kind.
 - Owner minutes are estimated from message gaps of 20 minutes or less; thinking and work away from the keyboard are not seen.
 - A PR is counted from a commit subject and a squash counts as one PR whatever its size; PR size is not normalised, so PRs a month is not comparable across teams. Rework is per commit, not per merged change.
-- Owner messages per merged PR use only messages tagged with a scanned repo's name (776 of 1312 after-period messages); the rest belong to projects that are not repos here.
+- Owner messages and minutes per merged PR use only messages tagged with a scanned repo's name (776 of 1312 after-period messages); the rest belong to projects that are not repos here. Minutes are summed over gaps inside that subset only.
 - Cost covers part of the before period.
 - Not measured: time from first commit to merge, defects found after a merge, lines changed. A next version should add a revert-or-hotfix within 7 days of a merge, matched to its PR.

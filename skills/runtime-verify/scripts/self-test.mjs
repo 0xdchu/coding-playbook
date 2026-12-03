@@ -16,10 +16,19 @@ const pages = {
   "/late-fetch": "<h1>Late</h1><script>setTimeout(()=>fetch('/nope.json'),400)</script>",
   "/timer-error": "<h1>Timer</h1><script>setTimeout(()=>{throw new Error('late boom')},300)</script>",
   "/assert": "<h1>Assert</h1><script>console.assert(false,'assert boom')</script>",
+  "/popup-slow": "<h1>Popup</h1><button onclick=\"window.open('/slow-fail')\">Open</button>",
+  "/slow-fail": "<h1>Slow</h1><script>fetch('/slow-500')</script>",
   "/popup": "<h1>Popup</h1><button onclick=\"window.open('/console-error')\">Open</button>",
   "/missing-asset": "<h1>Asset</h1><script src=\"/nope.js\"></script>",
 };
 const server = http.createServer((req, res) => {
+  if (req.url === "/slow-500") {
+    setTimeout(() => {
+      res.statusCode = 500;
+      res.end("slow");
+    }, 8000);
+    return;
+  }
   const body = pages[req.url];
   res.statusCode = body ? 200 : 404;
   res.setHeader("content-type", req.url.endsWith(".js") ? "text/javascript" : "text/html");
@@ -86,7 +95,8 @@ if (!hasPlaywright()) {
   const e6 = await run("timer-error", [{ goto: "/timer-error" }, { expectText: "Timer" }], 1);
   const e7 = await run("assert", [{ goto: "/assert" }, { expectText: "Assert" }], 1);
   const e8 = await run("popup", [{ goto: "/popup" }, { click: "button" }, { screenshot: "popup" }], 1);
-  const named = [[e5, "http 404"], [e6, "page error: late boom"], [e7, "console assert"], [e8, "console error: boom"], [e1, "console error: "], [e2, "http 404"], [e3, "step 2 failed"], [e4, "step 2 failed"]];
+  const e9 = await run("popup-slow", [{ goto: "/popup-slow" }, { click: "button" }], 1);
+  const named = [[e9, "http 500"], [e5, "http 404"], [e6, "page error: late boom"], [e7, "console assert"], [e8, "console error: boom"], [e1, "console error: "], [e2, "http 404"], [e3, "step 2 failed"], [e4, "step 2 failed"]];
   for (const [dir, text] of named) {
     if (!readFileSync(join(dir, "report.md"), "utf8").includes(text)) {
       failed++;
@@ -97,6 +107,14 @@ if (!hasPlaywright()) {
 const fake = join(work, "fake-pw");
 mkdirSync(join(fake, "node_modules", "playwright"), { recursive: true });
 writeFileSync(join(fake, "node_modules", "playwright", "index.js"), "module.exports={chromium:{launch:async()=>{throw new Error('no chromium')}}}");
+const staleNone = join(work, "out-stale-none");
+mkdirSync(staleNone);
+writeFileSync(join(staleNone, "report.md"), "Verdict: PASS\n");
+await run("stale-no-playwright", [{ goto: "/ok" }], 2, { cwd: tmpdir(), env: { PLAYWRIGHT_DIR: noPlaywright }, contains: "Playwright not found", out: staleNone });
+if (existsSync(join(staleNone, "report.md"))) {
+  failed++;
+  console.log("FAIL stale-no-playwright: an old report.md survived a run that found no Playwright");
+}
 const stale = join(work, "out-stale");
 mkdirSync(stale);
 writeFileSync(join(stale, "report.md"), "Verdict: PASS\n");

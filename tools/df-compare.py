@@ -62,8 +62,9 @@ def stamp(ts):
     return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
-def hil_period(rows, span):
-    rs = [r for r in rows if in_span(r["ts"][:10], span)]
+def hil_period(rows, span, projects=None):
+    """Owner-log numbers for a span, for all messages or only those whose project is in `projects`."""
+    rs = [r for r in rows if in_span(r["ts"][:10], span) and (projects is None or r.get("project") in projects)]
     stamps = sorted(stamp(r["ts"]) for r in rs)
     sittings, minutes = (1 if stamps else 0), 0.0
     for a, b in zip(stamps, stamps[1:]):
@@ -177,11 +178,12 @@ def compute(roots, hil_path, before, after, cost_tool):
         per = [repo_period(r, span, seen) for r in repos]
         t = summed(per)
         log = hil_period(rows, span)
-        scanned = sum(1 for x in rows if in_span(x["ts"][:10], span) and x.get("project") in names)
+        in_repos = hil_period(rows, span, names)
         prs = t.get("prs", 0)
-        log["messages_in_scanned_repos"] = scanned
-        log["messages_per_merged_pr"] = round(scanned / prs, 2) if prs else None
-        log["owner_minutes_per_merged_pr"] = round(log["owner_minutes_estimated"] / prs, 2) if prs else None
+        log["messages_in_scanned_repos"] = in_repos["messages"]
+        log["owner_minutes_in_scanned_repos"] = in_repos["owner_minutes_estimated"]
+        log["messages_per_merged_pr"] = round(in_repos["messages"] / prs, 2) if prs else None
+        log["owner_minutes_per_merged_pr"] = round(in_repos["owner_minutes_estimated"] / prs, 2) if prs else None
         result[name] = {"owner_log": log, "cost": cost_by_day(span, cost_tool),
                         "git": rates(t, max(1, sum(p["active_days"] for p in per)), days_in(span))}
     groups = {"chain": [], "plain": []}
@@ -220,7 +222,7 @@ def markdown(r):
              row("Owner minutes per active day (estimated)", lambda x: x["owner_log"]["owner_minutes_per_active_day"]),
              row("Share of messages that are setup/incident/unblock/status", lambda x: x["owner_log"]["to_reduce_share"]),
              row("Owner messages per merged PR (projects that are scanned repos)", lambda x: x["owner_log"]["messages_per_merged_pr"]),
-             row("Owner minutes per merged PR (estimated)", lambda x: x["owner_log"]["owner_minutes_per_merged_pr"]),
+             row("Owner minutes per merged PR (estimated; projects that are scanned repos)", lambda x: x["owner_log"]["owner_minutes_per_merged_pr"]),
              row("Cost, USD per day with data", lambda x: x["cost"]["usd_per_day"]),
              row("Days with cost data", lambda x: x["cost"]["days_with_data"]),
              row("Commits (all repos)", lambda x: x["git"]["commits"]),

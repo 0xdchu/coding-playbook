@@ -24,8 +24,9 @@
       "status_messages": 83,
       "incident_messages": 35,
       "messages_in_scanned_repos": 489,
+      "owner_minutes_in_scanned_repos": 1598,
       "messages_per_merged_pr": 1.28,
-      "owner_minutes_per_merged_pr": 8.94
+      "owner_minutes_per_merged_pr": 4.19
     },
     "cost": {
       "days_with_data": 8,
@@ -58,8 +59,9 @@
       "status_messages": 66,
       "incident_messages": 43,
       "messages_in_scanned_repos": 776,
+      "owner_minutes_in_scanned_repos": 2999,
       "messages_per_merged_pr": 1.42,
-      "owner_minutes_per_merged_pr": 8.97
+      "owner_minutes_per_merged_pr": 5.48
     },
     "cost": {
       "days_with_data": 21,

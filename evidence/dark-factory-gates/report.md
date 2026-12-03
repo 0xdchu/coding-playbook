@@ -2,6 +2,7 @@
 
 Verdict: PASS
 Base URL: http://127.0.0.1:18991/
+Settle after the last step: 1500 ms
 Steps: 5 of 5 passed
 
 1. PASS {"goto":"/index.html"}

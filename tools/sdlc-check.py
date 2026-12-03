@@ -877,12 +877,14 @@ def ui_states_active(intent_text):
 
 
 def evidence_problem(top, raw):
-    """Why `raw` is no usable evidence in the work tree `top`, or None: it must be a path inside the repo (not the repo
-    itself, no symlink out of it, not ignored by git) to a non-empty file or to a folder holding one, and a
-    `report.md` there must say `Verdict: PASS`."""
+    """Why `raw` is no usable evidence in the work tree `top`, or None: it must be a path under `evidence/` (no symlink
+    out of the repo, not ignored by git) to a non-empty file or to a folder holding one, and every `report.md` in it
+    must say `Verdict: PASS`."""
     rel = Path(raw)
     if not raw or rel.is_absolute() or ".." in rel.parts or rel.parts == () or raw.strip("./") == "":
         return "is not a path inside the repo"
+    if rel.parts[0] != "evidence":
+        return "is not under `evidence/` (the runtime-verify skill writes there)"
     target = (top / raw).resolve()
     try:
         target.relative_to(top)
@@ -896,8 +898,8 @@ def evidence_problem(top, raw):
         return "is missing"
     if not any(f.stat().st_size > 0 for f in files):
         return "is empty"
-    report = target / "report.md" if target.is_dir() else target if target.name == "report.md" else None
-    if report is not None and report.is_file():
+    reports = [f for f in files if f.name == "report.md"]
+    for report in reports:
         verdict = re.search(r"^Verdict:\s*(\S+)", report.read_text(encoding="utf-8", errors="replace"), re.M)
         if not verdict or verdict[1] != "PASS":
             return "has a report.md that does not say `Verdict: PASS`"
@@ -1300,6 +1302,14 @@ def self_test():
         (repo / "evidence" / "bad" / "report.md").write_text("Verdict: FAIL\n")
         plan.write_text(ev("evidence/bad"))
         expect("evidence whose report says FAIL", only(), ["proof 1 is PASS but its evidence 'evidence/bad' has a report.md that does not say `Verdict: PASS`"])
+        (repo / "evidence" / "multi" / "b").mkdir(parents=True)
+        (repo / "evidence" / "multi" / "a.txt").write_text("x")
+        (repo / "evidence" / "multi" / "b" / "report.md").write_text("Verdict: FAIL\n")
+        plan.write_text(ev("evidence/multi"))
+        expect("a nested report that says FAIL", only(), ["proof 1 is PASS but its evidence 'evidence/multi' has a report.md that does not say `Verdict: PASS`"])
+        for path in ("README.md", ".git"):
+            plan.write_text(ev(path))
+            expect(f"evidence outside evidence/: {path}", only(), [f"proof 1 is PASS but its evidence {path!r} is not under `evidence/` (the runtime-verify skill writes there)"])
         (repo / "evidence" / "lnk").symlink_to("/usr")
         plan.write_text(ev("evidence/lnk"))
         expect("evidence symlinked out of the repo", only(), ["proof 1 is PASS but its evidence 'evidence/lnk' resolves outside the repo"])

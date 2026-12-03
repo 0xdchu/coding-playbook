@@ -57,8 +57,8 @@ Evidence marker: a Proof item ends with `(evidence: <path>)`, repo-relative; `co
 
 ## Result
 
-1. PASS, 12 cases of `self-test.mjs` (the 7 first ones, plus late fetch, timer error, `console.assert`, a second tab and a stale report); mutation check: with the settle step removed the late-fetch and timer cases fail. Real run: `evidence/dark-factory-gates/report.md` says `Verdict: PASS`, 5 of 5 steps, screenshot `shot-01-clicked.png`.
-2. PASS, `sdlc-check.py --self-test` with 11 evidence cases (missing, not-run item, outside the repo, present, any-case marker, outside the marker form, `.`, empty, report FAIL, symlink out, git-ignored) and the dated-UI cases.
+1. PASS, 14 cases of `self-test.mjs` (the 7 first ones, plus late fetch, timer error, `console.assert`, a second tab, a slow failing request in a second tab, and an old report left by a run that found no Playwright or could not start Chromium); mutation checks by hand: with the settle step removed the late-fetch and timer cases fail, and with only the first tab waited for the slow second-tab case fails; 5 consecutive runs green. Real run: `evidence/dark-factory-gates/report.md` says `Verdict: PASS`, 5 of 5 steps, screenshot `shot-01-clicked.png`.
+2. PASS, `sdlc-check.py --self-test` with 15 evidence cases (missing, not-run item, outside the repo, present, any-case marker, outside the marker form, `.`, empty, report FAIL, a nested report FAIL, a path outside `evidence/` such as README.md or .git, symlink out, git-ignored) and the dated-UI cases.
 3. PASS, `maint/check.py`: 14 skills, the table, `df-compare.py` self-test, the workflow check.
 4. PASS, `skills/shiip/SKILL.md` step 4 "Evidence (CPB-24)" and `skills/sdlc/SKILL.md` Phase 4 first paragraph.
 5. PASS, `check` green on both runs of PR #54 after the `XDG_CONFIG_HOME` fix (push and pull_request), about 1 minute each.

@@ -73,13 +73,13 @@ async function runStep(page, base, step, shotDir, shotNo) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const scenario = readScenario(args.scenario);
-  const pw = loadPlaywright();
-  if (!pw) notRun("Playwright not found: install it in the repo being verified, or set PLAYWRIGHT_DIR");
   const out = resolve(args.out ?? join("evidence", scenario.name));
   mkdirSync(out, { recursive: true });
   for (const f of readdirSync(out)) {
     if (f === "report.md" || f === "console.json" || f === "network.json" || /^shot-\d+-.*\.png$/.test(f)) rmSync(join(out, f));
   }
+  const pw = loadPlaywright();
+  if (!pw) notRun("Playwright not found: install it in the repo being verified, or set PLAYWRIGHT_DIR");
   const base = new URL(scenario.baseUrl).href;
   const origin = new URL(base).origin;
 
@@ -93,25 +93,22 @@ async function main() {
   const consoleLog = [];
   const network = [];
   const problems = [];
-  const attach = (p) => {
-    p.on("console", (m) => {
-      consoleLog.push({ type: m.type(), text: m.text() });
-      if (m.type() === "error" || m.type() === "assert") problems.push(`console ${m.type()}: ${m.text()}`);
-    });
-    p.on("pageerror", (e) => {
-      consoleLog.push({ type: "pageerror", text: e.message });
-      problems.push(`page error: ${e.message}`);
-    });
-    p.on("requestfailed", (r) => {
-      network.push({ url: r.url(), status: null, failure: r.failure()?.errorText ?? "failed" });
-      problems.push(`request failed: ${r.url()}`);
-    });
-    p.on("response", (r) => {
-      network.push({ url: r.url(), status: r.status() });
-      if (r.status() >= 400) problems.push(`http ${r.status()}: ${r.url()}`);
-    });
-  };
-  context.on("page", attach);
+  context.on("console", (m) => {
+    consoleLog.push({ type: m.type(), text: m.text() });
+    if (m.type() === "error" || m.type() === "assert") problems.push(`console ${m.type()}: ${m.text()}`);
+  });
+  context.on("weberror", (w) => {
+    consoleLog.push({ type: "pageerror", text: w.error().message });
+    problems.push(`page error: ${w.error().message}`);
+  });
+  context.on("requestfailed", (r) => {
+    network.push({ url: r.url(), status: null, failure: r.failure()?.errorText ?? "failed" });
+    problems.push(`request failed: ${r.url()}`);
+  });
+  context.on("response", (r) => {
+    network.push({ url: r.url(), status: r.status() });
+    if (r.status() >= 400) problems.push(`http ${r.status()}: ${r.url()}`);
+  });
   const page = await context.newPage();
 
   const steps = [];
@@ -135,7 +132,10 @@ async function main() {
     }
   }
   if (!problems.length) {
-    await page.waitForLoadState("networkidle", { timeout: STEP_LIMIT_MS }).catch(() => {});
+    for (let round = 0; round < 3; round++) {
+      await Promise.all(context.pages().map((p) => p.waitForLoadState("networkidle", { timeout: STEP_LIMIT_MS }).catch(() => {})));
+      await page.waitForTimeout(500);
+    }
     await page.waitForTimeout(SETTLE_MS);
   }
   await browser.close();
@@ -148,6 +148,7 @@ async function main() {
     "",
     `Verdict: ${verdict}`,
     `Base URL: ${base}`,
+    `Settle after the last step: ${SETTLE_MS} ms`,
     `Steps: ${steps.filter((s) => s.ok).length} of ${scenario.steps.length} passed`,
     "",
     ...steps.map((s) => `${s.n}. ${s.ok ? "PASS" : "FAIL"} ${s.step}${s.error ? ` (${s.error})` : ""}${s.file ? ` -> ${s.file}` : ""}`),
