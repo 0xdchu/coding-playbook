@@ -3,6 +3,9 @@
 
   python3 loop-wake.py tick [--dry-run]   one pass over the open runs (the systemd user timer runs it every 10 min);
                                           --dry-run only prints what it would do
+  python3 loop-wake.py pause              stop every wake until `resume` (creates ~/.claude/1prompt-runs/.paused; tick
+                                          then wakes, closes and writes nothing, whatever the caps)
+  python3 loop-wake.py resume             remove that file
   python3 loop-wake.py install            write and start the user timer (1prompt-wake.timer) for this copy
   python3 loop-wake.py uninstall          stop and remove it
   python3 loop-wake.py child <run file> <old session> <new session> <budget> <day>
@@ -185,9 +188,37 @@ def ledger_update(add=0.0, day=None):
         return total
 
 
+NOTICE_FRACTION = 0.8
+NOTICE = None  # the day's 80 % notice, still to lead the next ticket comment
+
+
+def notice_file():
+    return claude_dir() / "1prompt-runs" / ".wake-notice"
+
+
+def read_notice():
+    try:
+        mark = json.loads(notice_file().read_text(encoding="utf-8"))
+        return mark if isinstance(mark, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_notice(mark):
+    try:
+        notice_file().write_text(json.dumps(mark), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def comment(run, text):
     """A comment on the plan's Plane ticket (`Plane KEY-N` in the plan, plane.py beside the judge). It waits (30 s at
-    most): a detached child of the timer's oneshot service would be killed with it."""
+    most): a detached child of the timer's oneshot service would be killed with it. The day's 80 % notice, when one is
+    pending, leads the first comment written after it."""
+    global NOTICE
+    if NOTICE:
+        text, NOTICE = f"{NOTICE} {text}", None
+        write_notice({"day": datetime.now(timezone.utc).strftime("%Y-%m-%d"), "commented": True})
     try:
         plan = Path(str(run.get("plan")))
         key = re.search(r"\bPlane ([A-Z][A-Z0-9]*-\d+)\b", plan.read_text(encoding="utf-8", errors="replace"))
@@ -343,6 +374,22 @@ def tick(dry=False):
         except BlockingIOError:
             print("another tick is running")
             return 0
+        if (runs / ".paused").exists():
+            print("paused: ~/.claude/1prompt-runs/.paused exists, so nothing is woken or closed (`loop-wake.py resume` removes it)")
+            return 0
+        global NOTICE
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        spent = ledger_update()
+        if spent < DAILY_CAP and spent >= NOTICE_FRACTION * DAILY_CAP:
+            mark = read_notice()
+            text = f"The day's wake spend is at {spent / DAILY_CAP:.0%} of its ${DAILY_CAP:g} cap (${spent:.2f})."
+            if mark.get("day") != today:
+                print(f"notice: {text}")
+                if not dry:
+                    write_notice({"day": today, "commented": False})
+                    NOTICE = text
+            elif not mark.get("commented") and not dry:
+                NOTICE = text  # printed on an earlier tick; no comment has carried it yet
         hook = stop_hook()
         for pointer in sorted(runs.iterdir()):
             if pointer.name.startswith(".") or not pointer.is_file():
@@ -629,6 +676,61 @@ sys.exit(subprocess.run(args[args.index("--") + 1:], cwd=cwd).returncode)
             failures.append(f"a wake without systemd-run was started or bound: {out!r}")
         (home / ".claude" / "1prompt-runs" / ".wake-spend.json").unlink()
 
+        # pause (CPB-26): nothing is woken, closed or reserved while the file exists; resume wakes the run
+        runs_dir = home / ".claude" / "1prompt-runs"
+        setup()
+        out = subprocess.run([sys.executable, __file__, "pause"], env=env, capture_output=True, text=True, timeout=60).stdout
+        if not (runs_dir / ".paused").exists() or "paused" not in out:
+            failures.append(f"pause did not create the file: {out!r}")
+        spend_before = (runs_dir / ".wake-spend.json").exists()
+        expect_no_wake("a paused timer", has="paused")
+        if (runs_dir / ".wake-spend.json").exists() != spend_before:
+            failures.append("a paused tick wrote the ledger")
+        subprocess.run([sys.executable, __file__, "resume"], env=env, capture_output=True, text=True, timeout=60)
+        if (runs_dir / ".paused").exists():
+            failures.append("resume left the file")
+        out = tick_()
+        if "woken as session" not in out:
+            failures.append(f"a resumed timer did not wake the run: {out!r}")
+        (runs_dir / ".wake-spend.json").unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+
+        # the 80 % notice: once a day, leads the next ticket comment, a missing plane.py never blocks a wake
+        setup()
+        comments.unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").write_text(json.dumps({datetime.now(timezone.utc).strftime("%Y-%m-%d"): 41.0}))
+        out = tick_()
+        first = lines(comments)[0] if lines(comments) else ""
+        if "notice: The day's wake spend is at 82%" not in out or "woken as session" not in out \
+                or "at 82% of its $50 cap" not in first or first.index("at 82%") > first.index("woken"):
+            failures.append(f"the 80 % notice was not printed and put first in the ticket comment: {out!r} {first!r}")
+        mark = (runs_dir / ".wake-notice").read_text() if (runs_dir / ".wake-notice").exists() else ""
+        if '"commented": true' not in mark:
+            failures.append(f"the notice mark was not written when the comment carried it: {mark!r}")
+        setup()  # clears the folder, so the mark goes back
+        (runs_dir / ".wake-notice").write_text(mark)
+        comments.unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").write_text(json.dumps({datetime.now(timezone.utc).strftime("%Y-%m-%d"): 41.0}))
+        out = tick_()
+        if "notice:" in out or any("at 82%" in c for c in lines(comments)):
+            failures.append(f"the 80 % notice came twice in one day: {out!r} {lines(comments)}")
+        (runs_dir / ".wake-notice").unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+        plane_py = repo / "tools" / "plane.py"
+        good = plane_py.read_text()
+        plane_py.write_text("raise SystemExit(1)\n")  # a ticket comment that fails never blocks a wake
+        setup()
+        (runs_dir / ".wake-spend.json").write_text(json.dumps({datetime.now(timezone.utc).strftime("%Y-%m-%d"): 41.0}))
+        out = tick_()
+        if "woken as session" not in out:
+            failures.append(f"a failing ticket comment blocked the wake: {out!r}")
+        plane_py.write_text(good)
+        (runs_dir / ".wake-notice").unlink(missing_ok=True)
+        (runs_dir / ".wake-spend.json").unlink(missing_ok=True)
+        calls.unlink(missing_ok=True)
+
         # reasons not to wake
         setup()
         os.utime(project / f"{old}.jsonl", None)
@@ -833,6 +935,17 @@ def main():
         return tick(dry="--dry-run" in args)
     if len(args) == 6 and args[0] == "child":
         return child(*args[1:])
+    if args in (["pause"], ["resume"]):
+        runs = claude_dir() / "1prompt-runs"
+        flag = runs / ".paused"
+        if args == ["pause"]:
+            runs.mkdir(parents=True, exist_ok=True)
+            flag.touch()
+            print(f"paused: {flag} created; no wake starts until `loop-wake.py resume`")
+        else:
+            flag.unlink(missing_ok=True)
+            print(f"resumed: {flag} removed")
+        return 0
     if args == ["install"]:
         return install()
     if args == ["uninstall"]:

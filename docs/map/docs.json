@@ -91,7 +91,7 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 170,
+          "line": 173,
           "label": "def parse_tasks"
         }
       ],

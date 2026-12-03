@@ -125,7 +125,11 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
   Restart only what the changed files need (a service serving static files from the checkout needs none; changed
   backend code does) and say which. A push to a remote that deploys production is never run without that line. Deploy
   once, when the work is done.
-- Done when: the live thing serves the new code, or "not run: <reason>" is in the summary.
+- Canary (CPB-26): for a deployed address, run `python3 <coding-playbook>/tools/canary-check.py <url> --expect-text
+  <text only the new version shows>` after the deploy (it tries 10 times over about a minute). Exit 0 is the live check.
+  Exit 1 is a stop: do not retry the deploy, tell the owner and name the rollback command from the repo's `Deploy`
+  section (a repo with none: say so); run the rollback only when the owner answers. Never run a rollback unasked.
+- Done when: the live thing serves the new code (the canary check passed when the repo has an address), or "not run: <reason>" is in the summary.
 
 ### 7. Clean up
 - Do: find the main checkout (the first line of `git worktree list`), put it on the default branch and fast-forward it, unless the `Ship` section says that checkout is the live copy:

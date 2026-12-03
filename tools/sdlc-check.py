@@ -5,6 +5,7 @@
     python3 tools/sdlc-check.py converge <plan.md> [--base <ref>] [--checks]
     python3 tools/sdlc-check.py map <repo>
     python3 tools/sdlc-check.py redgreen <plan.md> [--base <ref>]
+    python3 tools/sdlc-check.py oracle <plan.md> [--base <ref>]
     python3 tools/sdlc-check.py --self-test
 
 `clarify` fails while the intent still has a `[NEEDS CLARIFICATION: …]` marker, or its `## Open questions` section
@@ -45,6 +46,7 @@ and the plan's own files are not scanned. Each gap is one line:
     assertions stay notes.
 (CPB-25) `converge` also checks a plan's optional `## Guardrails` section: one numbered entry per reviewer issue, each
 `<issue> -> `<path>`` (the path must exist) or `none: <reason>`; an empty entry, a missing path or a `none:` with no reason is a gap.
+`oracle` compares a refactor with the old code (CPB-26): each Proof item with `(oracle: <command>[; ignore: <regex>])` is run on the merge base and on the branch, each in a scratch copy built the same way; exit code and output (lines matching the ignore pattern left out) must be equal, and a command that fails on the merge base compared nothing and is a gap.
 `redgreen` proves a bug fix's test (CPB-25): each Proof item with `(redgreen: <test paths>; <command>)` is run in a
 scratch copy of the merge base with the branch's named test files laid over it (it must fail, and a crash of the command
 itself, exit 126 or 127, is no failure) and then in a second scratch copy of the branch's files, no `.git` and no ignored files (it must pass; a command that needs either fails on both sides); `SDLC_REDGREEN_TIMEOUT` seconds each
@@ -86,6 +88,7 @@ It never edits a file; with `--checks` the plan's commands run as written. Stand
 """
 import importlib.util
 import json
+import contextlib
 import os
 import re
 import shlex
@@ -995,6 +998,46 @@ def run_in(cmd, cwd, seconds):
     return proc.returncode, output
 
 
+@contextlib.contextmanager
+def scratch_copies(top, mb, tests=()):
+    """(old, new): scratch copies of the merge base `mb` (the `tests` paths laid over it from the work tree) and of the
+    branch's files, built the same way (no `.git`, no ignored files); dependency folders are linked into both. Removed
+    on exit. Raises RuntimeError when the merge base cannot be copied."""
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmp2:
+        old, new = Path(tmp), Path(tmp2)
+        idx = Path(tmp2) / ".idx"  # a temporary index: checkout-index ignores export-ignore, as the branch copy does
+        env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
+        made = subprocess.run(["git", "-C", str(top), "read-tree", mb], env=env, capture_output=True)
+        out = subprocess.run(["git", "-C", str(top), "checkout-index", "-a", f"--prefix={old}/"], env=env, capture_output=True) if made.returncode == 0 else made
+        idx.unlink(missing_ok=True)
+        if out.returncode != 0:
+            raise RuntimeError(f"could not copy the merge base {mb[:10]}")
+        listed = git(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
+        for rel in filter(None, listed):
+            src = top / rel
+            if src.is_symlink():
+                (new / rel).parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(os.readlink(src), new / rel)
+            elif src.is_file():
+                (new / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, new / rel)
+        for x in tests:
+            src, dst = top / x, old / x
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
+        for name in ("node_modules", ".venv", "venv"):
+            for tree in (old, new):
+                if (top / name).is_dir():
+                    if os.path.lexists(tree / name):  # a dangling copy of a relative symlink would block the link
+                        (tree / name).unlink() if (tree / name).is_symlink() else None
+                    if not os.path.lexists(tree / name):
+                        (tree / name).symlink_to(top / name, target_is_directory=True)
+        yield old, new
+
+
 def redgreen(plan_path, base=None):
     """(notes, gaps, count): each `(redgreen: <test paths>; <command>)` Proof item fails on the merge base with the
     branch's test files laid over it and passes in a scratch copy of the branch."""
@@ -1016,41 +1059,13 @@ def redgreen(plan_path, base=None):
         if not tests or not cmd or bad:
             gaps.append(f"redgreen proof {n}: needs test paths that exist in the repo and a command ({', '.join(bad) or 'none given'})")
             continue
-        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmp2:
-            old, new = Path(tmp), Path(tmp2)
-            idx = Path(tmp2) / ".idx"  # a temporary index: checkout-index ignores export-ignore, as the branch copy does
-            env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
-            made = subprocess.run(["git", "-C", str(top), "read-tree", mb], env=env, capture_output=True)
-            out = subprocess.run(["git", "-C", str(top), "checkout-index", "-a", f"--prefix={old}/"], env=env, capture_output=True) if made.returncode == 0 else made
-            idx.unlink(missing_ok=True)
-            if out.returncode != 0:
-                gaps.append(f"redgreen proof {n}: could not copy the merge base {mb[:10]}")
-                continue
-            listed = git(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
-            for rel in filter(None, listed):  # the branch's files, copied so both runs see the same tree (no .git, no ignored files)
-                src = top / rel
-                if src.is_symlink():
-                    (new / rel).parent.mkdir(parents=True, exist_ok=True)
-                    os.symlink(os.readlink(src), new / rel)
-                elif src.is_file():
-                    (new / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, new / rel)
-            for x in tests:
-                src, dst = top / x, old / x
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if src.is_dir():
-                    shutil.copytree(src, dst, dirs_exist_ok=True)
-                else:
-                    shutil.copy2(src, dst)
-            for name in ("node_modules", ".venv", "venv"):
-                for tree in (old, new):
-                    if (top / name).is_dir():
-                        if os.path.lexists(tree / name):  # a dangling copy of a relative symlink would block the link
-                            (tree / name).unlink() if (tree / name).is_symlink() else None
-                        if not os.path.lexists(tree / name):
-                            (tree / name).symlink_to(top / name, target_is_directory=True)
-            red, red_out = run_in(cmd, old, limit)
-            green, green_out = (None, "") if red in (None, 0) or red in CRASH_EXITS else run_in(cmd, new, limit)
+        try:
+            with scratch_copies(top, mb, tests) as (old, new):
+                red, red_out = run_in(cmd, old, limit)
+                green, green_out = (None, "") if red in (None, 0) or red in CRASH_EXITS else run_in(cmd, new, limit)
+        except RuntimeError as e:
+            gaps.append(f"redgreen proof {n}: {e}")
+            continue
         tail = " ".join(red_out.split())[-160:]
         if red is None:
             gaps.append(f"redgreen proof {n}: `{cmd}` took over {limit} s on the merge base")
@@ -1065,6 +1080,58 @@ def redgreen(plan_path, base=None):
                 gaps.append(f"redgreen proof {n}: `{cmd}` fails on the branch (exit {green}): {' '.join(green_out.split())[-160:]}")
             else:
                 notes.append(f"redgreen proof {n}: red on the merge base (exit {red}), green on the branch")
+    return notes, gaps, len(items)
+
+
+ORACLE_MARK = re.compile(r"\(\s*oracle\s*:\s*([^;)]*?)\s*(?:;\s*ignore\s*:\s*([^)]*?))?\s*\)", re.I)
+
+
+def oracle(plan_path, base=None):
+    """(notes, gaps, count): each `(oracle: <command>[; ignore: <regex>])` Proof item gives the same exit code and the
+    same output (lines matching the ignore pattern left out) on the merge base and on the branch; a command that
+    fails on the merge base compared nothing and is a gap."""
+    plan_path = Path(plan_path).resolve()
+    proof = numbered(section(plan_path.read_text(encoding="utf-8"), "Proof"), "Proof")
+    items = [(n, m[1], m[2]) for n in sorted(proof) for m in ORACLE_MARK.finditer(proof[n])]
+    if not items:
+        return ["no oracle comparison in the plan"], [], 0
+    top = Path(git(plan_path.parent, "rev-parse", "--show-toplevel").strip()).resolve()
+    base, _ = changed_paths(top, base)
+    mb = git(top, "merge-base", base, "HEAD").strip()
+    try:
+        limit = max(1, int(os.environ.get("SDLC_REDGREEN_TIMEOUT", "300")))
+    except ValueError:
+        limit = 300
+    notes, gaps = [], []
+    for n, cmd, ignore in items:
+        try:
+            skip = re.compile(ignore) if ignore else None
+        except re.error as e:
+            gaps.append(f"oracle proof {n}: the ignore pattern is not a regex ({e})")
+            continue
+        if not cmd:
+            gaps.append(f"oracle proof {n}: needs a command")
+            continue
+        try:
+            with scratch_copies(top, mb) as (old, new):
+                a, a_out = run_in(cmd, old, limit)
+                b, b_out = (None, "") if a is None else run_in(cmd, new, limit)
+        except RuntimeError as e:
+            gaps.append(f"oracle proof {n}: {e}")
+            continue
+        keep = lambda out: [x for x in out.splitlines() if not (skip and skip.search(x))]
+        if a is None or b is None:
+            gaps.append(f"oracle proof {n}: `{cmd}` took over {limit} s on the {'merge base' if a is None else 'branch'}")
+        elif a != 0:
+            gaps.append(f"oracle proof {n}: `{cmd}` fails on the merge base (exit {a}), so nothing was compared: {' '.join(a_out.split())[-120:]}")
+        elif a != b:
+            gaps.append(f"oracle proof {n}: `{cmd}` exits {a} on the merge base and {b} on the branch")
+        elif keep(a_out) != keep(b_out):
+            first = next((i for i, (x, y) in enumerate(zip(keep(a_out), keep(b_out))) if x != y), min(len(keep(a_out)), len(keep(b_out))))
+            x, y = keep(a_out), keep(b_out)
+            gaps.append(f"oracle proof {n}: output differs at line {first + 1}: base {(x[first] if first < len(x) else '<end>')[:80]!r}, branch {(y[first] if first < len(y) else '<end>')[:80]!r}")
+        else:
+            notes.append(f"oracle proof {n}: same exit code and output on the merge base and the branch ({len(keep(a_out))} lines)")
     return notes, gaps, len(items)
 
 
@@ -1785,6 +1852,25 @@ def self_test():
         expect("redgreen: the base copy keeps an export-ignore path", [g[:60] for g in gaps], ["redgreen proof 1: `test -e fixture/data.txt && python3 test_noop.py` passes on the merge base w"[:60]])
         gaps = proof("a (redgreen: test_add.py; test -L link && python3 test_add.py)")[1]
         expect("redgreen: the branch copy keeps a tracked symlink", gaps, [])
+        def oracle_gaps(*items):
+            plan.write_text(tasks + "## Proof\n" + "".join(f"{i}. {s}\n" for i, s in enumerate(items, 1)) + "## Result\n")
+            return oracle(plan, "main")
+        notes, gaps, count = oracle_gaps("a refactor (oracle: python3 -c 'print(1)')")
+        expect("oracle: the same output on both sides", (gaps, count, len(notes)), ([], 1, 1))
+        gaps = oracle_gaps("a (oracle: python3 -c 'import calc; print(calc.add(2, 3))')")[1]
+        expect("oracle: a different output", [g[:70] for g in gaps], ["oracle proof 1: output differs at line 1: base '-1', branch '5'"])
+        gaps = oracle_gaps("a (oracle: python3 -c 'import calc; print(calc.add(2, 3))'; ignore: ^-?\\d)")[1]
+        expect("oracle: an ignore pattern hides the line", gaps, [])
+        gaps = oracle_gaps("a (oracle: python3 -c 'import sys; sys.exit(3)')")[1]
+        expect("oracle: a command that fails on both sides compared nothing", [g[:70] for g in gaps], ["oracle proof 1: `python3 -c 'import sys; sys.exit(3)'` fails on the merge b"])
+        gaps = oracle_gaps("a (oracle: python3 test_add.py)")[1]
+        expect("oracle: the test passes on the branch only", [g[:60] for g in gaps], ["oracle proof 1: `python3 test_add.py` fails on the merge base (exit 1)"[:60]])
+        gaps = oracle_gaps("a (oracle: python3 -c 'import calc; sys=calc.add(0, 0); print(sys)'; ignore: [)")[1]
+        expect("oracle: a bad ignore pattern", [g[:60] for g in gaps], ["oracle proof 1: the ignore pattern is not a regex (unterminated"[:60]])
+        gaps = oracle_gaps("no marker")
+        expect("oracle: no marker", (gaps[1], gaps[2]), ([], 0))
+        out = subprocess.run([sys.executable, __file__, "oracle", str(plan), "--base", "main"], capture_output=True, text=True)
+        expect("oracle: the command line, no marker is exit 2", out.returncode, 2)
         gaps = proof("a (redgreen: test_missing.py; python3 test_missing.py)")[1]
         expect("redgreen: a missing test path", [g[:60] for g in gaps], ["redgreen proof 1: needs test paths that exist in the repo and"])
         notes, gaps, count = proof("no marker here")
@@ -2155,8 +2241,8 @@ def main(argv):
         return self_test()
     if len(argv) == 2 and argv[0] in ("clarify", "map"):
         cmd = argv[0]
-    elif argv[:1] == ["redgreen"] and len(argv) in (2, 4) and not argv[1].startswith("--") and (len(argv) == 2 or argv[2] == "--base"):
-        cmd, base = "redgreen", argv[3] if len(argv) == 4 else None
+    elif argv[:1] in (["redgreen"], ["oracle"]) and len(argv) in (2, 4) and not argv[1].startswith("--") and (len(argv) == 2 or argv[2] == "--base"):
+        cmd, base = argv[0], argv[3] if len(argv) == 4 else None
     elif argv[:1] == ["converge"] and len(argv) >= 2 and not argv[1].startswith("--"):
         cmd, base, checks, rest = "converge", None, False, argv[2:]
         while rest:
@@ -2182,8 +2268,8 @@ def main(argv):
                 notes, gaps = [], [f"no docs/map/ in {argv[1]}"]
             else:
                 notes, gaps = check_map(argv[1], tool)
-        elif cmd == "redgreen":
-            notes, gaps, count = redgreen(argv[1], base)
+        elif cmd in ("redgreen", "oracle"):
+            notes, gaps, count = (redgreen if cmd == "redgreen" else oracle)(argv[1], base)
             if not count:
                 print(notes[0])
                 return 2

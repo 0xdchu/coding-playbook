@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Checks that a deployed address is healthy (CPB-26). Run it after a deploy.
+
+    python3 tools/canary-check.py <url> [--expect-text TEXT] [--tries N] [--wait SECONDS] [--timeout SECONDS]
+    python3 tools/canary-check.py --self-test
+
+Healthy: the address answers 200 to 299 and, when --expect-text is given, the text is in the page. It tries up to
+--tries times (default 10), --wait seconds apart (default 6), each try cut off after --timeout seconds (default 10).
+Exit 0 healthy, 1 not healthy after the last try, 2 cannot run (bad arguments). It prints the status and whether
+the text was found, never the page. A failure means: stop, tell the owner, and roll back with the repo's own rollback
+command (the Deploy section of its CLAUDE.md); this tool never rolls back.
+
+Standard library only.
+"""
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+def probe(url, text, timeout):
+    """(healthy, one-line report) for one try."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "canary-check"}), timeout=timeout) as r:
+            status, body = r.status, r.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return False, f"status {e.code}"
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return False, f"no answer ({type(e).__name__})"
+    if not 200 <= status < 300:
+        return False, f"status {status}"
+    if text is not None and text not in body:
+        return False, f"status {status}, text not found"
+    return True, f"status {status}" + (", text found" if text is not None else "")
+
+
+def check(url, text=None, tries=10, wait=6.0, timeout=10.0, sleep=time.sleep):
+    """(exit code, lines)."""
+    if not url.lower().startswith(("http://", "https://")) or tries < 1 or wait < 0 or timeout <= 0:
+        return 2, ["usage: canary-check.py <http(s) url> [--expect-text TEXT] [--tries N>=1] [--wait S>=0] [--timeout S>0]"]
+    lines = []
+    for n in range(1, tries + 1):
+        ok, report = probe(url, text, timeout)
+        lines.append(f"try {n} of {tries}: {report}")
+        if ok:
+            return 0, lines + ["PASS: canary-check, healthy"]
+        if n < tries:
+            sleep(wait)
+    return 1, lines + [f"FAIL: canary-check, not healthy after {tries} tries: stop and ask the owner to roll back"]
+
+
+def main(argv):
+    if argv == ["--self-test"]:
+        return self_test()
+    if not argv or argv[0].startswith("--"):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    url, opts, rest = argv[0], {"text": None, "tries": 10, "wait": 6.0, "timeout": 10.0}, argv[1:]
+    names = {"--expect-text": ("text", str), "--tries": ("tries", int), "--wait": ("wait", float), "--timeout": ("timeout", float)}
+    try:
+        while rest:
+            key, conv = names[rest[0]]
+            opts[key], rest = conv(rest[1]), rest[2:]
+    except (KeyError, IndexError, ValueError):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    code, lines = check(url, **opts)
+    print("\n".join(lines))
+    return code
+
+
+def self_test():
+    calls = {"n": 0}
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/ok":
+                body, code = b"hello SECRETPAGE world", 200
+            elif self.path == "/500":
+                body, code = b"boom", 500
+            elif self.path == "/flaky":
+                calls["n"] += 1
+                body, code = (b"hello", 200) if calls["n"] >= 3 else (b"down", 503)
+            elif self.path == "/slow":
+                time.sleep(2)
+                body, code = b"hello", 200
+            else:
+                body, code = b"nope", 404
+            try:
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:  # the client gave up (the late-answer case)
+                pass
+
+        def log_message(self, *a):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    failures = []
+
+    def expect(name, got, want):
+        if got != want:
+            failures.append(f"{name}: got {got!r}, want {want!r}")
+
+    fast = dict(wait=0, sleep=lambda s: None)
+    code, lines = check(base + "/ok", "hello", tries=3, **fast)
+    expect("healthy with text", (code, len(lines)), (0, 2))
+    expect("the page is never printed", any("SECRETPAGE" in x for x in lines), False)
+    expect("a 500 fails after the tries", check(base + "/500", None, tries=3, **fast)[0], 1)
+    expect("a missing text fails", check(base + "/ok", "absent", tries=2, **fast)[0], 1)
+    expect("a 404 fails", check(base + "/gone", None, tries=1, **fast)[0], 1)
+    code, lines = check(base + "/flaky", "hello", tries=5, **fast)
+    expect("recovers on the third try", (code, sum(x.startswith("try") for x in lines)), (0, 3))
+    expect("a late answer fails", check(base + "/slow", None, tries=2, timeout=0.3, **fast)[0], 1)
+    server.shutdown()
+    server.server_close()
+    expect("a refused connection fails", check(base + "/ok", None, tries=2, timeout=1, **fast)[0], 1)
+    expect("a non-http address is exit 2", check("file:///etc/passwd")[0], 2)
+    expect("zero tries is exit 2", check(base, tries=0)[0], 2)
+    expect("the command line: bad option is exit 2", main(["http://x", "--tries", "many"]), 2)
+    expect("the command line: no address is exit 2", main([]), 2)
+    if failures:
+        print("FAIL: canary-check self-test\n  " + "\n  ".join(failures))
+        return 1
+    print("PASS: canary-check self-test (a local server: healthy, 500, missing text, 404, recovery, late answer, refused, bad arguments, no page content printed)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

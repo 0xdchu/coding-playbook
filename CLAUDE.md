@@ -11,6 +11,8 @@ One row per job. `maint/check.py` fails when a file under `rules/`, `hooks/`, `t
 | Move or comment on a Plane ticket | `tools/plane.py` |
 | Draw a plan's progress diagram | `tools/progress-diagram.py` |
 | Read the owner time log | `tools/hil-report.py` |
+| Check a deploy is healthy, or compare a refactor with the old code | `tools/canary-check.py`; `sdlc-check.py oracle <plan>` |
+| Stop every unattended wake | `python3 ~/.claude/hooks/loop/loop-wake.py pause` (`resume` lifts it) |
 | Compare work with the chain and without it (owner time, cost, speed, rework) | `tools/df-compare.py`; the report is in `docs/compare/` |
 | Run the real app headless and write evidence (CPB-24) | `skills/runtime-verify/` |
 | CI: rerun `maint/check.py` on every PR and push | `.github/workflows/check.yml` |
