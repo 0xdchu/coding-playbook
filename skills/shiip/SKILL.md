@@ -69,6 +69,11 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
   delta). Push the task branch to the repo's safe remote only, never force, never to a deploy or production remote.
   `gh pr create` with `--body-file` in the scratchpad directory (not `--body`): what changed, results of the checks as run, follow-ups left,
   what was not checked. Name the ticket by key only, no tracker host or ids on GitHub.
+- Evidence (CPB-24): when the work has a plan, the PR body also holds its `## Result` lines and, for each Proof item
+  that names `(evidence: <path>)`, the path with the `Verdict:` line of its `report.md` and the screenshots linked
+  (committed paths of the pushed branch). A change that touches a screen or a user flow (the intent's UI states bullet
+  is not `N/A`, or no intent and the diff changes UI files) whose evidence is missing is a stop: run the
+  `runtime-verify` skill first, or write `not run: <reason>` in the PR and ask the owner before merging.
 - Then wait for CI and read the PR. MERGEABLE only means no conflict; it says nothing about checks.
   - CI: `gh pr checks <pr> --watch --fail-fast`; when CI can outlast the shell's time limit, run it in the background
     (or ask `gh pr checks <pr>` again every minute): the state is kept on GitHub, so a cut watch is simply run again.

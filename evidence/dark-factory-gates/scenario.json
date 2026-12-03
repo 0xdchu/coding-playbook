@@ -1,0 +1,2 @@
+{"name": "dark-factory-gates", "baseUrl": "http://127.0.0.1:18991",
+ "steps": [{"goto": "/index.html"}, {"expectText": "Hello"}, {"click": "button"}, {"expectText": "Clicked"}, {"screenshot": "clicked"}]}

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,10 @@ MORE_SKILLS = {
               (["draw a sequence diagram of the purchase flow with numbered steps and a webhook",
                 "flowchart of the onboarding flow with a decision and a loop"],
                ["save progress to HANDOFF.md before clear"])),
+    "runtime-verify": ("skills/runtime-verify/scripts/self-test.mjs",
+                       (["run the real app in a headless browser and write screenshot evidence",
+                         "runtime verify the signup flow and check the console for errors"],
+                        ["save progress to HANDOFF.md before clear"])),
     "static-mockup-visuals": (None,
                               (["move the existing mascot beside the post cards in this static hero",
                                 "make the static landing hero fit a 9:16 mobile frame",
@@ -406,10 +411,12 @@ for name in sorted(set(skills) & set(MORE_SKILLS)):
         continue
     if not (ROOT / script).is_file():
         fail(f"skills/{name}: without its self-test script {script}")
+    elif script.endswith(".mjs") and shutil.which("node") is None:
+        print(f"note: {script} not run: no node")
     elif not IN_SWITCH_COPY:
+        command = ["node", str(ROOT / script)] if script.endswith(".mjs") else [sys.executable, str(ROOT / script), "--self-test"]
         try:
-            run = subprocess.run([sys.executable, str(ROOT / script), "--self-test"], capture_output=True, text=True,
-                                 timeout=600)
+            run = subprocess.run(command, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired:
             fail(f"{script} --self-test did not finish within 600 s")
             run = None

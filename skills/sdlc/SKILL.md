@@ -164,6 +164,8 @@ The repo's normal rules apply (one logical unit at a time; a worktree if tasks r
 
 ## Phase 4: Verify
 
+A Proof item that needs the app running (a screen, a user flow, an API) is run with the `runtime-verify` skill, and its line ends with `(evidence: <path>)`, the folder the run wrote; `converge` fails when a PASS item's evidence is missing, and for an intent dated 2026-12-03 or later whose UI states bullet is not `N/A` it fails when no Proof item names evidence (CPB-24).
+
 Run exactly the **Proof** items in the plan, and fill `## Result`: one numbered item per Proof item, beginning `PASS`, `FAIL` or `not run: <reason>`. Then run
 
 ```
