@@ -651,14 +651,24 @@ print(data[ep])
             (ff / name).write_text(f"{n}")
             frun("add", ".")
             frun("commit", "-qm", subject, env={"GIT_AUTHOR_DATE": f"{day}T10:00:{n:02d}Z", "GIT_COMMITTER_DATE": f"{day}T10:00:{n:02d}Z", "PATH": "/usr/bin:/bin"})
+        mdate = lambda n: {"GIT_AUTHOR_DATE": f"2026-11-22T10:00:{n:02d}Z", "GIT_COMMITTER_DATE": f"2026-11-22T10:00:{n:02d}Z", "PATH": "/usr/bin:/bin"}
+        (ff / "m.py").write_text("m0")
+        frun("add", ".")
+        frun("commit", "-qm", "Add M (#20)", env=mdate(40))
+        frun("checkout", "-q", "-b", "mfix")
+        (ff / "m.py").write_text("m1")
+        frun("commit", "-qam", "wip", env=mdate(41))
+        frun("checkout", "-q", "main")
+        frun("merge", "--no-ff", "-q", "mfix", "-m", "Merge pull request #21 from x/mfix", "-m", "fix M", env=mdate(42))
         fall = repo_prs(ff, AFTER, dt.date(2026, 12, 3), set())
         fprs = {p["number"]: p["followed_fix_pr"] for p in fall}
         expect("fix-forward: the same PR number twice is not a later PR", [p["followed_fix_pr"] for p in fall if p["number"] == "11"], [False, False])
         expect("fix-forward: a later PR fixing the same code file counts", fprs["1"], True)
+        expect("fix-forward: a PR merged by a merge commit counts by its title (the first line of the body)", fprs["20"], True)
         expect("fix-forward: the PR's own unnumbered review fix does not", fprs["3"], False)
         expect("fix-forward: a title that does not start with fix does not", fprs["5"], False)
         expect("fix-forward: a fix to a document does not", fprs["7"], False)
-        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (1, 9))
+        expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (2, 11))
         def fake(n, reverted, repos=1):
             return {"repos_scanned": repos, "last_200_eligible_prs": {"eligible_prs": n, "followed_by_revert": reverted, "followed_by_fix_pr": 3, "fix_pr_share": 0.015,
                     "revert_share": (reverted / n if n else None), "enough_prs": n >= LAST_N}}
