@@ -47,7 +47,7 @@ and the plan's own files are not scanned. Each gap is one line:
 `<issue> -> `<path>`` (the path must exist) or `none: <reason>`; an empty entry, a missing path or a `none:` with no reason is a gap.
 `redgreen` proves a bug fix's test (CPB-25): each Proof item with `(redgreen: <test paths>; <command>)` is run in a
 scratch copy of the merge base with the branch's named test files laid over it (it must fail, and a crash of the command
-itself, exit 126 or 127, is no failure) and then in the work tree (it must pass); `SDLC_REDGREEN_TIMEOUT` seconds each
+itself, exit 126 or 127, is no failure) and then in a second scratch copy of the branch's files, no `.git` and no ignored files (it must pass; a command that needs either fails on both sides); `SDLC_REDGREEN_TIMEOUT` seconds each
 (default 300). Exit 0: every item red then green; 1: a gap; 2: no such item, or the plan cannot be read.
 A plan with no `## Tasks` section has nothing to compare: it is reported and passes, so older plans stay valid.
 With `--checks`, and only once nothing else is missing, it also runs each distinct `check:` command of the tasks that
@@ -997,7 +997,7 @@ def run_in(cmd, cwd, seconds):
 
 def redgreen(plan_path, base=None):
     """(notes, gaps, count): each `(redgreen: <test paths>; <command>)` Proof item fails on the merge base with the
-    branch's test files laid over it and passes in the work tree."""
+    branch's test files laid over it and passes in a scratch copy of the branch."""
     plan_path = Path(plan_path).resolve()
     proof = numbered(section(plan_path.read_text(encoding="utf-8"), "Proof"), "Proof")
     items = [(n, m[1].split(), m[2]) for n in sorted(proof) for m in REDGREEN_MARK.finditer(proof[n])]
@@ -1018,16 +1018,21 @@ def redgreen(plan_path, base=None):
             continue
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmp2:
             old, new = Path(tmp), Path(tmp2)
-            archive = subprocess.Popen(["git", "-C", str(top), "archive", "--format=tar", mb], stdout=subprocess.PIPE)
-            unpack = subprocess.run(["tar", "-x", "-C", str(old)], stdin=archive.stdout, capture_output=True)
-            archive.stdout.close()
-            if archive.wait() != 0 or unpack.returncode != 0:
+            idx = Path(tmp2) / ".idx"  # a temporary index: checkout-index ignores export-ignore, as the branch copy does
+            env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
+            made = subprocess.run(["git", "-C", str(top), "read-tree", mb], env=env, capture_output=True)
+            out = subprocess.run(["git", "-C", str(top), "checkout-index", "-a", f"--prefix={old}/"], env=env, capture_output=True) if made.returncode == 0 else made
+            idx.unlink(missing_ok=True)
+            if out.returncode != 0:
                 gaps.append(f"redgreen proof {n}: could not copy the merge base {mb[:10]}")
                 continue
             listed = git(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")
             for rel in filter(None, listed):  # the branch's files, copied so both runs see the same tree (no .git, no ignored files)
                 src = top / rel
-                if src.is_file() and not src.is_symlink():
+                if src.is_symlink():
+                    (new / rel).parent.mkdir(parents=True, exist_ok=True)
+                    os.symlink(os.readlink(src), new / rel)
+                elif src.is_file():
                     (new / rel).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, new / rel)
             for x in tests:

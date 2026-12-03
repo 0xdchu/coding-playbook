@@ -128,7 +128,6 @@
   },
   "last_200_eligible_prs": {
     "merged_prs": 200,
-    "reverted_before_eligible": 0,
     "eligible_prs": 200,
     "followed_by_possible_fix": 111,
     "followed_by_revert": 0,

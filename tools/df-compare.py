@@ -189,7 +189,7 @@ def repo_prs(repo, span, today, seen):
                 break
             if later["files"] & pr["files"]:
                 fix = fix or bool(REWORK_SUBJECT.search(later["subject"]))
-            if REVERT_SUBJECT.search(later["subject"]) and (re.search(rf"#{pr['number']}(?!\d)", later["subject"]) or (pr["title"] and f'"{pr["title"]}' in later["subject"])):
+            if REVERT_SUBJECT.search(later["subject"]) and (re.search(rf"#{pr['number']}(?!\d)", later["subject"]) or (pr["title"] and re.search(rf'^revert\s+"{re.escape(pr["title"])}(?: \(#\d+\))?"', later["subject"], re.I))):
                 revert = True
         prs.append({"date": day, "followed_fix": fix, "followed_revert": revert, "eligible": horizon.date() <= today})
     return prs
@@ -281,6 +281,7 @@ def compute(roots, hil_path, before, after, cost_tool, today=None):
     seen_all = set()
     every = sorted((p for r in repos for p in repo_prs(r, (before[0], today.isoformat()), today, seen_all) if p["eligible"]), key=lambda p: p["date"])
     last = follow_summary(every[-LAST_N:])
+    last.pop("reverted_before_eligible")  # every PR here is eligible
     last["line"] = REVERT_LINE
     last["within_line"] = None if last["revert_share"] is None or len(every) < LAST_N else last["revert_share"] <= REVERT_LINE
     last["enough_prs"] = len(every) >= LAST_N
@@ -319,7 +320,7 @@ def markdown(r):
     lines += ["", f"Last {LAST_N} eligible PRs (merged at least {FOLLOW_DAYS} days ago): {last['eligible_prs']} counted, "
                   f"{last['followed_by_revert']} followed by a revert (share {last['revert_share']}) against the {REVERT_LINE:.1%} line; "
                   f"a fix or revert touching the same files followed {last['followed_by_possible_fix']} (share {last['possible_fix_share']}, noisy); "
-                  f"{last['reverted_before_eligible']} younger PR(s) already reverted"
+                  f"PRs younger than {FOLLOW_DAYS} days are not counted"
                   + ("" if last["enough_prs"] else f"; fewer than {LAST_N} exist, so the line is not judged")]
     return "\n".join(lines)
 
@@ -416,6 +417,7 @@ def self_test():
         expect("follow-ups: a fix on the same file", [p["followed_fix"] for p in prs], [True, False, False, True, False])
         expect("follow-ups: a revert on the same file", [p["followed_revert"] for p in prs], [False, False, False, True, False])
         sm = follow_summary(prs)
+        expect("follow-ups: a longer title is not the same PR", re.search(r'^revert\s+"Add E(?: \(#\d+\))?"', 'Revert "Add Export (#9)"') is None, True)
         expect("follow-ups: #12 in a revert is not #1", prs[0]["followed_revert"], False)
         expect("PR identity: a squash subject", pr_identity("Add A (#12)", ""), ("12", "Add A"))
         expect("PR identity: a merge commit takes its title from the body", pr_identity("Merge pull request #7 from x/y", "\nFix the thing\n"), ("7", "Fix the thing"))
