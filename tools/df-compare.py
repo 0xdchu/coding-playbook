@@ -5,6 +5,7 @@ Sources: the owner time log (~/.claude/hil/log.jsonl), git history of the repos 
 maint/cost-report.py (Claude Code transcripts). Observational: the groups were not assigned at random.
 
   df-compare.py [--json | --md] [--roots DIR ...] [--hil FILE] [--before A B] [--after A B]
+  df-compare.py --lead-time [--n 100]   hours from a PR's first commit to its merge for the newest merged PRs (gh, read only)
   df-compare.py --ready          exit 0 only when the last 200 eligible PRs have a revert share of 0.5 % or less
   df-compare.py --self-test
 
@@ -12,12 +13,17 @@ Standard library only. Prints counts and sources, never message text from the ow
 """
 import argparse
 import collections
+import concurrent.futures
 import datetime as dt
 import json
+import math
+import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -199,7 +205,8 @@ def repo_prs(repo, span, today, seen):
                 fix = fix or bool(REWORK_SUBJECT.search(later["subject"]))
             if reverts_pr(later["subject"], pr["number"], pr["title"]):
                 revert = True
-        prs.append({"date": day, "followed_fix": fix, "followed_revert": revert, "eligible": horizon.date() <= today})
+        prs.append({"date": day, "followed_fix": fix, "followed_revert": revert, "eligible": horizon.date() <= today,
+                    "number": pr["number"], "merged": pr["when"]})
     return prs
 
 
@@ -244,6 +251,111 @@ def cost_by_day(span, cost_tool):
     return {"days_with_data": len(usd), "usd_total": round(sum(usd)), "usd_per_day": round(sum(usd) / len(usd)) if usd else None}
 
 
+REVIEW_ROLES = ("reviewer", "hard-reviewer")
+
+
+def reviewer_share(span, cost_tool):
+    """Share of spend and of output tokens that goes to the reviewer roles, out of every role including the main session
+    (a lower bound on verification: the main session verifies too). Blank when there is no data or the total is zero."""
+    p = subprocess.run([sys.executable, str(cost_tool), "--by", "role", "--json", "--since", span[0], "--until", span[1]],
+                       capture_output=True, text=True)
+    try:
+        groups = json.loads(p.stdout)["groups"]
+        rev = [g for g in groups if g["keys"]["role"] in REVIEW_ROLES]
+        out, rev_out = sum(g["output"] for g in groups), sum(g["output"] for g in rev)
+    except (ValueError, KeyError, TypeError):
+        return {"reviewer_roles": list(REVIEW_ROLES), "usd_share": None, "output_token_share": None}
+    usd_values = [g.get("usd") for g in groups]
+    priced = all(isinstance(v, (int, float)) for v in usd_values)  # a role on a model with no price makes the USD share unknown
+    usd = sum(usd_values) if priced else 0
+    rev_usd = sum(g["usd"] for g in rev) if priced else 0
+    return {"reviewer_roles": list(REVIEW_ROLES), "usd_share": round(rev_usd / usd, 3) if usd else None,
+            "output_token_share": round(rev_out / out, 3) if out else None}
+
+
+GITHUB_REMOTE = re.compile(r"github\.com[:/]([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
+
+
+def percentile(values, q):
+    """Nearest rank: the smallest value with at least q of the values at or below it."""
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(len(ordered) * q) - 1)] if ordered else None
+
+
+def gh_json(gh, repo, endpoint, jq, timeout=20):
+    p = subprocess.run([gh, "api", endpoint, "--jq", jq], cwd=repo, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def pr_hours(gh, repo, slug, number, deadline=None):
+    """Hours from the authored date of a PR's first commit to its merge, None when the API cannot say, "late" when the
+    deadline (time.monotonic()) passed before a request could start."""
+    try:
+        merged = gh_json(gh, repo, f"repos/{slug}/pulls/{number}", ".merged_at // empty")
+        if deadline is not None and time.monotonic() > deadline:
+            return "late"
+        first = gh_json(gh, repo, f"repos/{slug}/pulls/{number}/commits?per_page=100", "[.[].commit.author.date] | min // empty")
+        if not merged or not first:
+            return None
+        hours = (dt.datetime.fromisoformat(merged.replace("Z", "+00:00")) - dt.datetime.fromisoformat(first.replace("Z", "+00:00"))).total_seconds() / 3600
+        return hours if hours >= 0 else None
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def lead_time(repos, n=100, today=None, gh=None, budget=300, workers=4, days=120):
+    """Lead time of the `n` most recently merged PRs, across the repos with a GitHub remote. (exit code, result dict)"""
+    gh = gh or shutil.which("gh")
+    if not gh:
+        return 2, {"error": "gh is not installed"}
+    today = today or dt.datetime.now(dt.timezone.utc).date()
+    span = ((today - dt.timedelta(days=days)).isoformat(), today.isoformat())
+    first_repo = next(iter(repos), None)
+    if first_repo is not None:
+        try:
+            signed_in = subprocess.run([gh, "auth", "status"], cwd=first_repo, capture_output=True, stdin=subprocess.DEVNULL, timeout=20).returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            signed_in = False
+        if not signed_in:
+            return 2, {"error": "gh is not signed in"}
+    candidates, skipped, seen, listed = [], 0, set(), set()
+    for repo in repos:
+        m = GITHUB_REMOTE.search(git(repo, "remote", "get-url", "origin").strip())
+        if not m:
+            skipped += 1
+            continue
+        for pr in repo_prs(repo, span, today, seen):
+            if (m[1].lower(), m[2].lower(), pr["number"]) in listed:  # a PR seen through two commits or two clones counts once
+                continue
+            listed.add((m[1].lower(), m[2].lower(), pr["number"]))
+            candidates.append((pr["merged"], repo, f"{m[1]}/{m[2]}", pr["number"]))
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    chosen = candidates[:n]
+    started = time.monotonic()
+
+    def one(c):
+        if time.monotonic() - started > budget:
+            return "late"
+        return pr_hours(gh, c[1], c[2], c[3], started + budget)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(one, chosen))
+    hours = [h for h in results if isinstance(h, float)]
+    out = {"asked": n, "candidates": len(candidates), "measured": len(hours), "not_read": sum(1 for h in results if h is None),
+           "not_started_in_time": sum(1 for h in results if h == "late"), "repos_skipped": skipped,
+           "median_hours": round(percentile(hours, 0.5), 2) if hours else None,
+           "p90_hours": round(percentile(hours, 0.9), 2) if hours else None}
+    return (0 if hours else 1), out
+
+
+def lead_time_line(code, r):
+    if code == 2:
+        return f"not run: {r['error']}"
+    return (f"lead time (first commit authored to merge), {r['measured']} of {r['asked']} asked PRs measured, {r['not_read']} not read, "
+            f"{r['not_started_in_time']} not started in time, {r['repos_skipped']} repos skipped: median "
+            f"{r['median_hours']} h, 90th percentile {r['p90_hours']} h" if code == 0 else f"no PR could be measured ({r['not_read']} not read, {r['repos_skipped']} repos skipped)")
+
+
 def compute(roots, hil_path, before, after, cost_tool, today=None):
     today = today or dt.datetime.now(dt.timezone.utc).date()
     rows = load_hil(hil_path)
@@ -263,7 +375,7 @@ def compute(roots, hil_path, before, after, cost_tool, today=None):
         log["owner_minutes_per_merged_pr"] = round(in_repos["owner_minutes_estimated"] / prs, 2) if prs else None
         seen_follow = set()
         follow = follow_summary([p for r in repos for p in repo_prs(r, span, today, seen_follow)])
-        result[name] = {"owner_log": log, "cost": cost_by_day(span, cost_tool),
+        result[name] = {"owner_log": log, "cost": {**cost_by_day(span, cost_tool), "verification_lower_bound": reviewer_share(span, cost_tool)},
                         "git": rates(t, max(1, sum(p["active_days"] for p in per)), days_in(span)), "after_merge_7_days": follow}
     groups = {"chain": [], "plain": []}
     seen_after = set()
@@ -324,6 +436,11 @@ def markdown(r):
     for g, label in (("chain", f"chain (>= {CHAIN_MIN_INTENTS} intents)"), ("plain", f"no chain (<= {PLAIN_MAX_INTENTS} intents)")):
         c = r["cross_project_after"][g]
         lines.append(f"| {label} | {c['repos']} | {c.get('commits', 0)} | {c.get('prs', 0)} | {c['prs_per_active_day']} | {c['rework_share']} | {c['owner_messages_per_pr']} |")
+    vb = r["after"]["cost"].get("verification_lower_bound") or {}
+    lines += ["", f"Reviewer roles ({', '.join(vb.get('reviewer_roles', []))}) in the after period: {vb.get('usd_share')} of spend (USD) and {vb.get('output_token_share')} of output tokens, out of every role including the main session. A lower bound on verification: the main session verifies too, and the talk's 70 % is not comparable."]
+    if r.get("lead_time"):
+        lt = r["lead_time"]
+        lines += [lead_time_line(lt["exit"], lt) + " (source: GitHub through gh, read only; the first commit's authored date)."]
     last = r["last_200_eligible_prs"]
     lines += ["", f"Last {LAST_N} eligible PRs (merged at least {FOLLOW_DAYS} days ago): {last['eligible_prs']} counted, "
                   f"{last['followed_by_revert']} followed by a revert (share {last['revert_share']}) against the {REVERT_LINE:.1%} line; "
@@ -431,6 +548,81 @@ def self_test():
         expect("PR identity: a merge commit takes its title from the body", pr_identity("Merge pull request #7 from x/y", "\nFix the thing\n"), ("7", "Fix the thing"))
         expect("PR identity: a plain commit is no PR", pr_identity("Revert \"x\"", ""), (None, None))
         expect("follow-up summary", (sm["eligible_prs"], sm["followed_by_possible_fix"], sm["followed_by_revert"], sm["revert_share"]), (4, 2, 1, 0.25))
+        # lead time (CPB-28): a fake gh, one repo with a GitHub remote and one without
+        lt = tmp / "lt-root" / "lt"
+        lt.mkdir(parents=True)
+        lrun = lambda *x, env=None: subprocess.run(["git", "-C", str(lt), *x], check=True, capture_output=True, env=env)
+        lrun("init", "-q", "-b", "main")
+        lrun("config", "user.email", "t@example.com")
+        lrun("config", "user.name", "t")
+        lrun("remote", "add", "origin", "https://github.com/0xdchu/widgets.git")
+        for n, (day, subject) in enumerate([("2026-11-28", "A (#1)"), ("2026-11-29", "B (#2)"), ("2026-11-30", "C (#3)"), ("2026-12-01", "D (#4)")]):
+            (lt / f"f{n}.txt").write_text(str(n))
+            lrun("add", ".")
+            lrun("commit", "-qm", subject, env={"GIT_AUTHOR_DATE": f"{day}T10:00:00Z", "GIT_COMMITTER_DATE": f"{day}T10:00:00Z", "PATH": "/usr/bin:/bin"})
+        (lt / "f9.txt").write_text("9")  # the same PR on a second commit, authored 7 s later: it must be listed once
+        lrun("add", ".")
+        lrun("commit", "-qm", "D again (#4)", env={"GIT_AUTHOR_DATE": "2026-12-01T10:00:07Z", "GIT_COMMITTER_DATE": "2026-12-01T10:00:07Z", "PATH": "/usr/bin:/bin"})
+        norem = tmp / "lt-root" / "norem"
+        norem.mkdir()
+        subprocess.run(["git", "-C", str(norem), "init", "-q", "-b", "main"], check=True, capture_output=True)
+        fakebin = tmp / "fakebin"
+        fakebin.mkdir()
+        (fakebin / "gh").write_text("""#!%s
+import sys
+a = sys.argv[1:]
+ep = a[1]
+data = {"repos/0xdchu/widgets/pulls/1": "2026-12-01T10:00:00Z", "repos/0xdchu/widgets/pulls/1/commits?per_page=100": "2026-12-01T04:00:00Z",
+        "repos/0xdchu/widgets/pulls/2": "2026-12-01T12:00:00Z", "repos/0xdchu/widgets/pulls/2/commits?per_page=100": "2026-11-30T12:00:00Z",
+        "repos/0xdchu/widgets/pulls/4": "", "repos/0xdchu/widgets/pulls/4/commits?per_page=100": "2026-11-30T12:00:00Z"}
+if a[:2] == ["auth", "status"]:
+    import os
+    sys.exit(1 if os.environ.get("FAKE_GH_SIGNED_OUT") else 0)
+if ep not in data:
+    sys.exit(1)
+print(data[ep])
+""" % sys.executable)
+        (fakebin / "gh").chmod(0o755)
+        day3 = dt.date(2026, 12, 3)
+        code, res = lead_time([lt, norem], n=100, today=day3, gh=str(fakebin / "gh"))
+        expect("lead time: two measured, two not read, one repo skipped", (code, res["measured"], res["not_read"], res["repos_skipped"]), (0, 2, 2, 1))
+        expect("lead time: median and 90th percentile (nearest rank)", (res["median_hours"], res["p90_hours"]), (6.0, 24.0))
+        expect("lead time: no repo or remote name in the output", ("0xdchu" in json.dumps(res) + lead_time_line(code, res)) or ("widgets" in json.dumps(res)), False)
+        code, res = lead_time([lt], n=2, today=day3, gh=str(fakebin / "gh"))
+        expect("lead time: only the newest N are asked", (code, res["asked"], res["measured"]), (1, 2, 0))
+        os.environ["FAKE_GH_SIGNED_OUT"] = "1"
+        try:
+            code, res = lead_time([lt], today=day3, gh=str(fakebin / "gh"))
+        finally:
+            del os.environ["FAKE_GH_SIGNED_OUT"]
+        expect("lead time: a gh that is not signed in is exit 2, not 100 PRs not read", (code, "not signed in" in lead_time_line(code, res)), (2, True))
+        code, res = lead_time([lt], today=day3, gh=str(fakebin / "gh"), budget=-1)
+        expect("lead time: past the budget no request starts and the summary says so", (code, res["measured"], res["not_started_in_time"] + res["not_read"]), (1, 0, 4))
+        expect("lead time: a PR on two commits is listed once", lead_time([lt, lt], today=day3, gh=str(fakebin / "gh"))[1]["candidates"], 4)
+        bad = subprocess.run([sys.executable, __file__, "--lead-time", "--n", "-1", "--roots", str(tmp / "lt-root")], capture_output=True, text=True)
+        expect("lead time: --n below 1 is refused", bad.returncode != 0, True)
+        old_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = str(tmp / "nowhere")
+        try:
+            code, res = lead_time([lt], today=day3)
+        finally:
+            os.environ["PATH"] = old_path
+        expect("lead time: no gh is exit 2", (code, "not run" in lead_time_line(code, res)), (2, True))
+        expect("percentile: nearest rank", (percentile([1, 2, 3, 4], 0.5), percentile([1, 2, 3, 4], 0.9), percentile([], 0.5)), (2, 4, None))
+        cli = subprocess.run([sys.executable, __file__, "--lead-time", "--roots", str(tmp / "lt-root")], capture_output=True, text=True,
+                             env={**os.environ, "PATH": f"{fakebin}:{os.environ.get('PATH', '')}"})
+        expect("lead time: the command line prints the line", (cli.returncode, "lead time (first commit authored to merge), 2 of 100" in cli.stdout), (0, True))
+        # reviewer share of spend
+        costbin = tmp / "cost.py"
+        costbin.write_text("import json\nprint(json.dumps({'groups': [{'keys': {'role': 'main'}, 'usd': 70.0, 'output': 700}, {'keys': {'role': 'reviewer'}, 'usd': 20.0, 'output': 200}, {'keys': {'role': 'hard-reviewer'}, 'usd': 10.0, 'output': 100}]}))\n")
+        expect("reviewer share: usd and output tokens", (lambda s: (s["usd_share"], s["output_token_share"]))(reviewer_share(("a", "b"), costbin)), (0.3, 0.3))
+        costbin.write_text("print('not json')\n")
+        expect("reviewer share: no data is blank, never zero", (lambda s: (s["usd_share"], s["output_token_share"]))(reviewer_share(("a", "b"), costbin)), (None, None))
+        costbin.write_text("import json\nprint(json.dumps({'groups': []}))\n")
+        costbin.write_text("import json\nprint(json.dumps({'groups': [{'keys': {'role': 'main'}, 'usd': None, 'output': 800}, {'keys': {'role': 'reviewer'}, 'usd': 5.0, 'output': 200}]}))\n")
+        expect("reviewer share: an unpriced role blanks the USD share only", (lambda s: (s["usd_share"], s["output_token_share"]))(reviewer_share(("a", "b"), costbin)), (None, 0.2))
+        costbin.write_text("import json\nprint(json.dumps({'groups': []}))\n")
+        expect("reviewer share: a zero total is blank", reviewer_share(("a", "b"), costbin)["usd_share"], None)
         def fake(n, reverted, repos=1):
             return {"repos_scanned": repos, "last_200_eligible_prs": {"eligible_prs": n, "followed_by_revert": reverted,
                     "revert_share": (reverted / n if n else None), "enough_prs": n >= LAST_N}}
@@ -475,11 +667,20 @@ def main(argv):
     ap.add_argument("--before", nargs=2, default=BEFORE, metavar=("FROM", "TO"))
     ap.add_argument("--after", nargs=2, default=AFTER, metavar=("FROM", "TO"))
     ap.add_argument("--ready", action="store_true", help="exit 0 when the last 200 eligible PRs have a revert share of 0.5 %% or less")
+    ap.add_argument("--lead-time", action="store_true", help="hours from a PR's first commit to its merge, for the newest merged PRs (reads GitHub through gh)")
+    ap.add_argument("--n", type=lambda s: int(s) if int(s) >= 1 else sys.exit("--n must be 1 or more"), default=100, help="how many merged PRs --lead-time takes (default 100)")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
+    if a.lead_time and not (a.json or a.md or a.ready):
+        code, lt = lead_time(find_repos(a.roots), a.n)
+        print(lead_time_line(code, lt))
+        return code
     result = compute(a.roots, a.hil, tuple(a.before), tuple(a.after), HERE.parent / "maint" / "cost-report.py")
+    if a.lead_time:
+        code, lt = lead_time(find_repos(a.roots), a.n)
+        result["lead_time"] = {"exit": code, **lt}
     if a.ready:
         code, line = ready(result)
         print(line)

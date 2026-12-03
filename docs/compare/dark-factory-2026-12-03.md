@@ -20,7 +20,7 @@ The team total is not divided by the number of contributors: she says a lot of t
 
 | Metric | Before | After | Source |
 |---|---|---|---|
-| Merged PRs per 30 days (all repos) | 457 | 781 | git: 381 and 547 PRs |
+| Merged PRs per 30 days (all repos) | 457 | 783 | git: 381 and 548 PRs |
 | Merged PRs per active repo-day | 2.51 | 3.34 | git |
 | Revert rate (commits starting `Revert` per merged PR) | 0.52 % | 0.55 % | git: 2 and 3 reverts |
 | Rework share (fix or revert commits) | 13 % | 14 % | git subjects |
@@ -30,23 +30,30 @@ The team total is not divided by the number of contributors: she says a lot of t
 | Owner messages per merged PR (projects that are scanned repos only) | 1.28 | 1.42 | owner log, git |
 | Messages that are setup, incident, unblock or status | 18 % | 11 % | owner log |
 | Cost, USD per day with data | 67 (8 days) | 134 (21 days) | transcripts |
+| Reviewer roles' share of spend (USD), lower bound on verification | blank (a role on an unpriced model) | 31.2 % | transcripts, `maint/cost-report.py --by role` |
+| Reviewer roles' share of output tokens | 14.3 % | 25.7 % | same |
+| Lead time, first commit authored to merge (newest 100 merged PRs, one point in time) | n/a | median 0.04 h, 90th percentile 1.59 h | GitHub through `gh`, read only; 100 of 100 read, 1 repo skipped |
 
 | After period | Repos | Commits | PRs | PRs per active repo-day | Rework share | Revert rate | Owner messages per PR |
 |---|---|---|---|---|---|---|---|
 | 5 or more intents | 9 | 1049 | 339 | 5.22 | 13 % | 0.59 % | 1.9 |
-| 1 intent or fewer | 4 | 178 | 64 | 2.13 | 13 % | 0 % | 0.8 |
+| 1 intent or fewer | 4 | 179 | 65 | 2.17 | 13 % | 0 % | 0.8 |
 
 ## What it says
-1. **Speed: up about a third.** Merged PRs per active repo-day 2.51 to 3.34, and 457 to 781 a month. Repos with many intents merge about 2.5 times as many PRs per active day as notes and docs repos; that gap is mostly what the repos are.
+1. **Speed: up about a third.** Merged PRs per active repo-day 2.51 to 3.34, and 457 to 783 a month. Repos with many intents merge about 2.5 times as many PRs per active day as notes and docs repos; that gap is mostly what the repos are.
 2. **The owner's effort per PR did not fall; it rose a little.** In scanned repos, messages per merged PR 1.28 to 1.42 (+11 %) and estimated minutes per merged PR 4.2 to 5.5 (+31 %), with the caution that minutes come from message gaps. The owner's whole day got longer (162 to 234 minutes) because there is more work in it. What did fall: messages that are setup, incidents or "where are we" (18 % to 11 %), and merge messages (200 to 175 although there were more PRs).
-3. **Reverts: none found within 7 days; fix-ups on the same files rose.** By commit subject alone the revert rate is about the target's 0.5 % (0.52 % before, 0.55 % after, on 2 and 3 commits: too few to say more). Counted by name (CPB-25), no eligible PR (merged 7 or more days ago) of either period was reverted within 7 days, and the last 200 eligible PRs show 0 reverted against the 0.5 % line; one after-period PR, merged on 2026-11-27, was reverted minutes later but is not eligible yet, so it is not in the share (1 of 547). Over those 200 PRs a fix or revert on the same files followed 55.5 % (noisy). That check misses a revert that does not name the PR and a defect fixed forward. The heuristic that counts any fix or revert commit on the same files within 7 days went from 33 % to 51 %: it is noisy (any fix on a busy file counts), but it gives no support for "fewer defects". The share of commits that are fixes or reverts is 13 % to 14 % and did not fall.
-4. **Volume: about 3.8 times below one person's 3000 a month.** 781 a month is one owner across many repos; the 11,000 is a 227-person team and is not comparable. Nothing here shows why the gap exists (PR size, repo kind and how PRs are counted are unknown); what the talk describes and we lack is below.
+3. **Reverts: none found within 7 days; fix-ups on the same files rose.** By commit subject alone the revert rate is about the target's 0.5 % (0.52 % before, 0.55 % after, on 2 and 3 commits: too few to say more). Counted by name (CPB-25), no eligible PR (merged 7 or more days ago) of either period was reverted within 7 days, and the last 200 eligible PRs show 0 reverted against the 0.5 % line; one after-period PR, merged on 2026-11-27, was reverted minutes later but is not eligible yet, so it is not in the share (1 of 548). Over those 200 PRs a fix or revert on the same files followed 55.5 % (noisy). That check misses a revert that does not name the PR and a defect fixed forward. The heuristic that counts any fix or revert commit on the same files within 7 days went from 33 % to 51 %: it is noisy (any fix on a busy file counts), but it gives no support for "fewer defects". The share of commits that are fixes or reverts is 13 % to 14 % and did not fall.
+4. **Volume: about 3.8 times below one person's 3000 a month.** 783 a month is one owner across many repos; the 11,000 is a 227-person team and is not comparable. Nothing here shows why the gap exists (PR size, repo kind and how PRs are counted are unknown); what the talk describes and we lack is below.
 5. **Cost: up, and not comparable.** The before figure rests on 8 days.
+
+## Two measures added in CPB-28
+- **Verification share: 31 % of spend and 26 % of output tokens go to the reviewer roles** in the after period (14 % of output tokens before; the USD share before is blank because a role ran on a model with no price). It is a lower bound: the main session also verifies (it reruns checks and reads results), and the talk's figure (about 70 % of tokens, attributed to another engineer) counts verification work of every kind, so the two are not comparable. What it does show: review is a large, growing part of our spend, not a rounding error.
+- **Lead time: the newest 100 merged PRs took a median 0.04 hours (about 2 minutes) and a 90th percentile of 1.59 hours from the authored date of their first commit to the merge.** 58 of the newest 100 PRs have a single commit, so for those the first commit is minutes before the merge; the figure says our PRs merge quickly after their first commit, not that the work takes two minutes, and it does not measure PR size. It is one point in time (taken 2026-12-03), no earlier period is measured, so it cannot show a change; and a force-push that rewrites commits with a new author date (`--reset-author`, `--ignore-date`) would shorten it; an ordinary rebase or amend keeps the authored date.
 
 ## What the talk does that this playbook lacked, and where it stands after CPB-24
 | Talk | Playbook |
 |---|---|
-| About 70 % of tokens go to verification | Not measured. `cost-report.py` splits by agent role, not by verification work |
+| About 70 % of tokens go to verification | Partly (CPB-28): the reviewer roles take 31 % of spend, a lower bound; verification by the main session is not separated |
 | Agent runs the app through DevTools and reviews by video, screenshots and state charts | `runtime-verify` and the `evidence:` rule added here (screenshots, logs, verdict); no video, no state chart, no feature map |
 | A repeated mistake becomes a lint rule with a fix message | Suppression gate and edit-lint exist; no step that turns a reviewer FAIL into a rule |
 | Fuzzing agents on every build open and merge fix PRs | None |
@@ -60,4 +67,4 @@ The team total is not divided by the number of contributors: she says a lot of t
 - A PR is counted from a commit subject and a squash counts as one PR whatever its size; PR size is not normalised, so PRs a month is not comparable across teams. Rework is per commit, not per merged change.
 - Owner messages and minutes per merged PR use only messages tagged with a scanned repo's name (776 of 1312 after-period messages); the rest belong to projects that are not repos here. Minutes are summed over gaps inside that subset only.
 - Cost covers part of the before period.
-- Not measured: time from first commit to merge, lines changed. Defects after a merge are measured only by the two follow-up checks above (CPB-25): a revert that names the PR, and a fix or revert on the same files, both within 7 days.
+- Not measured: lines changed; lead time before the first commit (the intent or the ticket); lead time in the before period. Defects after a merge are measured only by the two follow-up checks above (CPB-25): a revert that names the PR, and a fix or revert on the same files, both within 7 days.

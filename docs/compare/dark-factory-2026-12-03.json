@@ -31,7 +31,15 @@
     "cost": {
       "days_with_data": 8,
       "usd_total": 533,
-      "usd_per_day": 67
+      "usd_per_day": 67,
+      "verification_lower_bound": {
+        "reviewer_roles": [
+          "reviewer",
+          "hard-reviewer"
+        ],
+        "usd_share": null,
+        "output_token_share": 0.143
+      }
     },
     "git": {
       "commits": 1504,
@@ -70,26 +78,34 @@
       "messages_in_scanned_repos": 776,
       "owner_minutes_in_scanned_repos": 2999,
       "messages_per_merged_pr": 1.42,
-      "owner_minutes_per_merged_pr": 5.48
+      "owner_minutes_per_merged_pr": 5.47
     },
     "cost": {
       "days_with_data": 21,
       "usd_total": 2823,
-      "usd_per_day": 134
+      "usd_per_day": 134,
+      "verification_lower_bound": {
+        "reviewer_roles": [
+          "reviewer",
+          "hard-reviewer"
+        ],
+        "usd_share": 0.312,
+        "output_token_share": 0.257
+      }
     },
     "git": {
-      "commits": 1651,
-      "prs": 547,
+      "commits": 1652,
+      "prs": 548,
       "rework": 230,
       "reverts": 3,
       "active_days": 164,
       "prs_per_active_day": 3.34,
       "rework_share": 0.14,
       "revert_rate": 0.0055,
-      "prs_per_30_days": 781
+      "prs_per_30_days": 783
     },
     "after_merge_7_days": {
-      "merged_prs": 547,
+      "merged_prs": 548,
       "reverted_before_eligible": 1,
       "eligible_prs": 433,
       "followed_by_possible_fix": 222,
@@ -113,12 +129,12 @@
       "owner_messages_per_pr": 1.9
     },
     "plain": {
-      "commits": 178,
-      "prs": 64,
+      "commits": 179,
+      "prs": 65,
       "rework": 23,
       "reverts": 0,
       "active_days": 30,
-      "prs_per_active_day": 2.13,
+      "prs_per_active_day": 2.17,
       "rework_share": 0.13,
       "revert_rate": 0.0,
       "repos": 4,
@@ -136,5 +152,16 @@
     "line": 0.005,
     "within_line": true,
     "enough_prs": true
+  },
+  "lead_time": {
+    "exit": 0,
+    "asked": 100,
+    "candidates": 1148,
+    "measured": 100,
+    "not_read": 0,
+    "not_started_in_time": 0,
+    "repos_skipped": 1,
+    "median_hours": 0.04,
+    "p90_hours": 1.59
   }
 }
