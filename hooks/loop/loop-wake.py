@@ -873,8 +873,19 @@ sys.exit(code)
             expect_no_wake("a session folder under /tmp outside the work tree", has="under /tmp")
         setup()
         expect_no_wake("a /tmp that is visible in the sandbox", has="/tmp is visible", FAKE_TMP_VISIBLE="1")
+        # a tick started from another git repo must not bind that repo's .git (a relative --git-common-dir is the work tree's)
+        other_repo = tmp / "other-repo"
+        subprocess.run(["git", "init", "-q", str(other_repo)], check=True)
+        setup()
+        (tmp / "bwrap.jsonl").unlink(missing_ok=True)
+        subprocess.run([sys.executable, __file__, "tick", "--dry-run"], env=env, cwd=other_repo, capture_output=True, text=True)
+        binds = [r[j + 1] for r in (json.loads(x) for x in lines(tmp / "bwrap.jsonl")) for j, x in enumerate(r) if x == "--bind"]
+        if str(repo / ".git") not in binds or any(str(other_repo) in b for b in binds):
+            failures.append(f"the work tree's git folder was not the one bound when the tick ran elsewhere: {binds}")
         other = scratch_outside_tmp()  # the probe's /tmp marker must not follow TMPDIR (macOS, or a set one)
-        if other is not None:
+        if other is None:
+            print("note: sandbox self-test: no writable folder outside /tmp, the TMPDIR case is not run")
+        else:
             setup()
             out = tick_(TMPDIR=other)
             shutil.rmtree(other, ignore_errors=True)
@@ -920,6 +931,8 @@ sys.exit(code)
         real = shutil.which("bwrap", path=real_path)
         if real and subprocess.run([real, "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0:
             real_home = scratch_outside_tmp()  # not under /tmp, so only a read-only root can refuse the outside write
+            if real_home is None:
+                print("note: sandbox self-test: no writable folder outside /tmp, the real case runs with a HOME under /tmp (a weaker proof: the tmpfs refuses the outside write, not a read-only root)")
             (real_home or home).joinpath(".claude").mkdir(exist_ok=True)
             probe = subprocess.run([sys.executable, __file__, "sandbox-probe"], env={**env, "PATH": real_path, "HOME": str(real_home or home)},
                                    cwd=repo, capture_output=True, text=True, timeout=60)
