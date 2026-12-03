@@ -3,9 +3,13 @@
 Date: 2026-12-03. Ticket CPB-24. Numbers: `docs/compare/dark-factory-2026-12-03.json`, recomputed by `python3 tools/df-compare.py --json` (the first table is `--md`). Confidence: medium for throughput and owner effort, low for cost and quality. This is observation, not an experiment.
 
 ## The target
-Owner, 2026-12-03, from Lauren Tan's talk on running Grok Bot with AI coding agents (https://youtu.be/O_zcc6Xl12g, audio transcribed 2026-12-03, about 13:30): "last month our team shipped 11,000 pull requests to production", 227 people contributed at least one PR in October, and the share of PRs reverted "is steady at about half a percent". She also says about 70 % of her daily tokens go to verification (a figure she attributes to another engineer and says matches her own use), and that agents fuzz the whole app after each build and open and merge their own fix PRs. The first draft of this work used 3000 PR a month; that was wrong.
+Two figures, at two levels, both from Lauren Tan on running Grok Bot with AI coding agents:
+- **One person: about 3000 PRs a month.** Source: her own post on X before the talk, as told by the owner on 2026-12-03; we have not read the post, so how she counts a PR and over what period is not checked.
+- **The whole team: 11,000 PRs in a month, 227 people with at least one PR in October, about 0.5 % reverted** ("steady at about half a percent"). Source: the talk (https://youtu.be/O_zcc6Xl12g, audio transcribed 2026-12-03, about 13:30). Whether the 0.5 % holds for her own 3000 is not stated.
 
-Per contributor that is about 48 PRs a month. Our one-owner setup merged about 780 a month (below), so the volume target is not comparable one to one; the revert target is.
+She also says about 70 % of her daily tokens go to verification (a figure she attributes to another engineer and says matches her own use), and that agents fuzz the whole app after each build and open and merge their own fix PRs.
+
+The team total is not divided by the number of contributors: she says a lot of the 227 are casual or drive-by contributors, so an average says nothing about one person. At the one-person level our merged PRs (about 780 a month in the after period, one owner across 45 repos) are about 3.8 times below 3000. Her PR size and repos are unknown, so the ratio is a bound on volume, not on work.
 
 ## What was compared
 - **Before**: 2026-10-16 to 2026-11-09 (25 days, 21 with owner activity). **After**: 2026-11-12 to 2026-12-02 (21 days, 21 active). 2026-11-10 and 2026-11-11 are the switch: the one-prompt loop, the session gates, the cost report and merge on reviewer PASS. The "before" period is not free of the chain: the reviewer and builder roles date from 2026-10-16 and 90 of 186 dated intents are from on or before 2026-11-09. So this compares the work **before and after the loop and gates**, not with and without any chain.
@@ -36,7 +40,7 @@ Per contributor that is about 48 PRs a month. Our one-owner setup merged about 7
 1. **Speed: up about a third.** Merged PRs per active repo-day 2.51 to 3.34, and 457 to 781 a month. Repos with many intents merge about 2.5 times as many PRs per active day as notes and docs repos; that gap is mostly what the repos are.
 2. **The owner's effort per PR did not fall; it rose a little.** In scanned repos, messages per merged PR 1.28 to 1.42 (+11 %) and estimated minutes per merged PR 4.2 to 5.5 (+31 %), with the caution that minutes come from message gaps. The owner's whole day got longer (162 to 234 minutes) because there is more work in it. What did fall: messages that are setup, incidents or "where are we" (18 % to 11 %), and merge messages (200 to 175 although there were more PRs).
 3. **Revert rate is already about the target's 0.5 %.** 0.52 % before and 0.55 % after on 2 and 3 reverts: too few to say more than "same order as the target". A revert is only one kind of miss: the share of commits that fix or revert is 13 to 14 % and did not fall. The measure does not see a defect fixed forward with a commit not called a revert.
-4. **Volume is far from the talk's 11,000 a month, and it is not clear it should be compared.** 781 a month is a one-owner figure; the talk's is a 227-person team (about 48 PRs a person). Per person we are not behind; what the talk describes and we lack is below.
+4. **Volume: about 3.8 times below one person's 3000 a month.** 781 a month is one owner across many repos; the 11,000 is a 227-person team and is not comparable. Nothing here shows why the gap exists (PR size, repo kind and how PRs are counted are unknown); what the talk describes and we lack is below.
 5. **Cost: up, and not comparable.** The before figure rests on 8 days.
 
 ## What the talk does that this playbook lacked, and where it stands after CPB-24
