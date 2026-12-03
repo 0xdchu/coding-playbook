@@ -240,13 +240,13 @@
       "sources": [
         {
           "path": "tools/sdlc-check.py",
-          "line": 1807,
+          "line": 1952,
           "label": "main",
-          "end_line": 1809
+          "end_line": 1954
         },
         {
           "path": "tools/sdlc-check.py",
-          "line": 866,
+          "line": 942,
           "label": "def converge"
         },
         {
@@ -403,7 +403,7 @@
       "sources": [
         {
           "path": "maint/check.py",
-          "line": 29,
+          "line": 30,
           "label": "SKILLS"
         }
       ],
@@ -534,7 +534,7 @@
       "sources": [
         {
           "path": "maint/check.py",
-          "line": 262,
+          "line": 267,
           "label": "0xdchu/1prompt"
         }
       ],

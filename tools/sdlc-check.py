@@ -863,6 +863,82 @@ def run_checks(tasks, top):
     return notes, gaps
 
 
+EVIDENCE_FROM = "2026-12-03"
+EVIDENCE_MARK = re.compile(r"\(\s*evidence\s*:\s*([^)]*?)\s*\)", re.I)
+EVIDENCE_WORD = re.compile(r"evidence\s*:", re.I)
+
+
+def ui_states_active(intent_text):
+    """True when the intent's Coverage `UI states` bullet is present and not `N/A` (the rule `usability_line` uses)."""
+    lines = section(intent_text, "Coverage")
+    ui = (coverage_rows(lines)[0] if lines is not None else {}).get("UI states")
+    items = [re.sub(r"^\s*(?:[-*]|\d+\.)\s+", "", l).strip() for l in ui or [] if l.strip()]
+    return not (ui is None or empty_row(ui) or all(re.match(r"N/A\s*:", i, re.I) for i in items))
+
+
+def evidence_problem(top, raw):
+    """Why `raw` is no usable evidence in the work tree `top`, or None: it must be a path under `evidence/` (no symlink
+    out of the repo, not ignored by git) to a non-empty file or to a folder holding one, and every `report.md` in it
+    must say `Verdict: PASS`."""
+    rel = Path(raw)
+    if not raw or rel.is_absolute() or ".." in rel.parts or rel.parts == () or raw.strip("./") == "":
+        return "is not a path inside the repo"
+    if rel.parts[0] != "evidence":
+        return "is not under `evidence/` (the runtime-verify skill writes there)"
+    target = (top / raw).resolve()
+    try:
+        target.relative_to(top)
+    except ValueError:
+        return "resolves outside the repo"
+    if target.is_file():
+        files = [target]
+    elif target.is_dir():
+        files = [f for f in target.rglob("*") if f.is_file() and not f.is_symlink()]
+    else:
+        return "is missing"
+    if not any(f.stat().st_size > 0 for f in files):
+        return "is empty"
+    reports = [f for f in files if f.name == "report.md"]
+    if target.is_file():  # naming one file of a run (a screenshot) still answers to the run's report.md, here and in each folder above it up to evidence/
+        folder = target.parent
+        while folder != top and folder.is_relative_to(top / "evidence"):
+            reports += [folder / "report.md"] if (folder / "report.md").is_file() else []
+            folder = folder.parent
+    for report in reports:
+        verdict = re.search(r"^Verdict:\s*(\S+)", report.read_text(encoding="utf-8", errors="replace"), re.M)
+        if not verdict or verdict[1] != "PASS":
+            return "has a report.md that does not say `Verdict: PASS`"
+    ignored = subprocess.run(["git", "-C", str(top), "check-ignore", "-q", "--", raw], capture_output=True)
+    if ignored.returncode == 0:
+        return "is ignored by git, so it would not reach the PR"
+    return None
+
+
+def evidence(plan_path, proof, result, top):
+    """Gaps (CPB-24): a PASS Proof item that names `(evidence: <path>)` needs usable evidence (`evidence_problem`); a Proof
+    item that says `evidence:` outside that form is a gap; an intent dated EVIDENCE_FROM or later whose UI states bullet
+    is not `N/A` needs at least one Proof item that names evidence. Limits: an undated intent name or a plan without
+    `## Tasks` skips the UI rule, and a marker wrapped over two lines is not read."""
+    gaps, named = [], 0
+    for n in sorted(proof):
+        found = EVIDENCE_MARK.findall(proof[n])
+        if EVIDENCE_WORD.search(proof[n]) and not found:
+            gaps.append(f"proof {n} mentions evidence but not as `(evidence: <path>)`")
+        for raw in found:
+            named += 1
+            if result.get(n, "").startswith("PASS"):
+                problem = evidence_problem(top, raw)
+                if problem:
+                    gaps.append(f"proof {n} is PASS but its evidence {raw!r} {problem}")
+    dated = re.match(r"(\d{4}-\d\d-\d\d)-", plan_path.name)
+    intent = plan_path.with_name(plan_path.name[: -len(".plan.md")] + ".md") if plan_path.name.endswith(".plan.md") else None
+    if dated and dated[1] >= EVIDENCE_FROM and intent is not None and intent.is_file() and not named \
+            and ui_states_active(intent.read_text(encoding="utf-8")):
+        gaps.append("the intent's UI states bullet is not `N/A` but no Proof item names evidence "
+                    "(run the app, see the runtime-verify skill, and write `(evidence: <path>)`)")
+    return gaps
+
+
 def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
     """(notes, gaps) for a plan file in a git work tree."""
     plan_path = Path(plan_path).resolve()
@@ -925,6 +1001,7 @@ def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
     more_notes, more_gaps = trace(plan_path, proof)
     notes += more_notes
     gaps += more_gaps
+    gaps += evidence(plan_path, proof, result, top)
     if not top.joinpath(*MAP_DIR).is_dir() and any(p.startswith("/".join(MAP_DIR) + "/") for p in paths):
         notes.append("map not checked: this branch deletes docs/map/")
     elif top.joinpath(*MAP_DIR).is_dir() and any(not (p in own or flow_of_intent(p)) for p in paths):
@@ -1200,6 +1277,74 @@ def self_test():
         intent_x.write_text("## Outcome\nprose only\n## Coverage\n- Who: me\n")
         expect("trace an intent without numbered outcomes", converge(plan)[1],
                ["x.md has `## Coverage` but no numbered `## Outcome` items"])
+        # evidence (CPB-24): a named evidence file must exist for a PASS item; a dated UI intent needs one
+        intent_x.write_text("i\n")
+        plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
+        expect("evidence missing for a PASS item", converge(plan)[1], ["proof 1 is PASS but its evidence 'evidence/x' is missing"])
+        plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. not run: no browser\n2. PASS\n")
+        expect("evidence not needed for a not-run item", converge(plan)[1], [])
+        plan.write_text(tasks + "## Proof\n1. run (evidence: ../x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
+        expect("evidence outside the repo", converge(plan)[1], ["proof 1 is PASS but its evidence '../x' is not a path inside the repo"])
+        (repo / "evidence" / "x").mkdir(parents=True)
+        (repo / "evidence" / "x" / "report.md").write_text("Verdict: PASS\n")
+        plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
+        run("add", "-A")
+        expect("evidence present", [g for g in converge(plan)[1] if "evidence" not in g.split(":")[0] and not g.startswith("outside")], [])
+        ev = lambda path, mark="(evidence: {})": tasks + "## Proof\n1. run " + mark.format(path) + "\n2. build\n## Result\n1. PASS\n2. PASS\n"
+        only = lambda: [g for g in converge(plan)[1] if g.startswith("proof ")]
+        plan.write_text(ev("evidence/x", "(Evidence : {})"))
+        expect("evidence marker is read in any case", only(), [])
+        plan.write_text(tasks + "## Proof\n1. run evidence: evidence/x\n2. build\n## Result\n1. PASS\n2. PASS\n")
+        expect("evidence outside the marker form", only(), ["proof 1 mentions evidence but not as `(evidence: <path>)`"])
+        for path, want in ((".", "is not a path inside the repo"), ("evidence/none", "is missing")):
+            plan.write_text(ev(path))
+            expect(f"evidence {path}", only(), [f"proof 1 is PASS but its evidence {path!r} {want}"])
+        (repo / "evidence" / "empty").mkdir()
+        (repo / "evidence" / "empty" / "blank.txt").write_text("")
+        plan.write_text(ev("evidence/empty"))
+        expect("evidence folder with only an empty file", only(), ["proof 1 is PASS but its evidence 'evidence/empty' is empty"])
+        (repo / "evidence" / "bad").mkdir()
+        (repo / "evidence" / "bad" / "report.md").write_text("Verdict: FAIL\n")
+        plan.write_text(ev("evidence/bad"))
+        expect("evidence whose report says FAIL", only(), ["proof 1 is PASS but its evidence 'evidence/bad' has a report.md that does not say `Verdict: PASS`"])
+        (repo / "evidence" / "multi" / "b").mkdir(parents=True)
+        (repo / "evidence" / "multi" / "a.txt").write_text("x")
+        (repo / "evidence" / "multi" / "b" / "report.md").write_text("Verdict: FAIL\n")
+        plan.write_text(ev("evidence/multi"))
+        expect("a nested report that says FAIL", only(), ["proof 1 is PASS but its evidence 'evidence/multi' has a report.md that does not say `Verdict: PASS`"])
+        for path in ("README.md", ".git"):
+            plan.write_text(ev(path))
+            expect(f"evidence outside evidence/: {path}", only(), [f"proof 1 is PASS but its evidence {path!r} is not under `evidence/` (the runtime-verify skill writes there)"])
+        (repo / "evidence" / "multi" / "b" / "shot.png").write_text("x")
+        plan.write_text(ev("evidence/multi/b/shot.png"))
+        expect("a screenshot named alone answers to its folder's report", only(), ["proof 1 is PASS but its evidence 'evidence/multi/b/shot.png' has a report.md that does not say `Verdict: PASS`"])
+        (repo / "evidence" / "lnk").symlink_to("/usr")
+        plan.write_text(ev("evidence/lnk"))
+        expect("evidence symlinked out of the repo", only(), ["proof 1 is PASS but its evidence 'evidence/lnk' resolves outside the repo"])
+        (repo / "evidence" / "ign").mkdir()
+        (repo / "evidence" / "ign" / "a.png").write_text("x")
+        (repo / ".gitignore").write_text("evidence/ign/\n")
+        plan.write_text(ev("evidence/ign"))
+        expect("evidence ignored by git", only(), ["proof 1 is PASS but its evidence 'evidence/ign' is ignored by git, so it would not reach the PR"])
+        (repo / ".gitignore").unlink()
+        plan.write_text(tasks + "## Proof\n1. run (evidence: evidence/x)\n2. build\n## Result\n1. PASS\n2. PASS\n")
+        ui = repo / "intent" / "2026-12-04-ui.md"
+        uiplan = repo / "intent" / "2026-12-04-ui.plan.md"
+        ui.write_text("## Outcome\n1. one\n## Coverage\n- UI states: loading, empty, error\n")
+        uiplan.write_text(tasks + "## Proof\n1. tests (O1)\n## Result\n1. PASS\n")
+        expect("a dated UI intent without evidence", [g for g in converge(uiplan)[1] if g.startswith("the intent's UI")],
+               ["the intent's UI states bullet is not `N/A` but no Proof item names evidence (run the app, see the runtime-verify skill, and write `(evidence: <path>)`)"])
+        ui.write_text("## Outcome\n1. one\n## Coverage\n- UI states: N/A: command line\n")
+        expect("a dated intent with UI states N/A", [g for g in converge(uiplan)[1] if g.startswith("the intent's UI")], [])
+        old = repo / "intent" / "2026-11-01-ui.md"
+        old.write_text("## Outcome\n1. one\n## Coverage\n- UI states: loading, empty, error\n")
+        oldplan = repo / "intent" / "2026-11-01-ui.plan.md"
+        oldplan.write_text(tasks + "## Proof\n1. tests (O1)\n## Result\n1. PASS\n")
+        expect("an older UI intent still passes", [g for g in converge(oldplan)[1] if g.startswith("the intent's UI")], [])
+        for f in (ui, uiplan, old, oldplan):
+            f.unlink()
+        run("reset", "-q")
+        shutil.rmtree(repo / "evidence")
         intent_x.write_text("i\n")
         plan.write_text(tasks + proof + "## Result\n1. PASS 3 tests\n2. not run: no build here\n")
         (repo / "intent" / "x.user.flow.json").write_text("{}\n")

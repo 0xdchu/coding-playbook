@@ -69,6 +69,11 @@ points below. Typing `/shiip` is the owner's request to commit, push, merge and 
   delta). Push the task branch to the repo's safe remote only, never force, never to a deploy or production remote.
   `gh pr create` with `--body-file` in the scratchpad directory (not `--body`): what changed, results of the checks as run, follow-ups left,
   what was not checked. Name the ticket by key only, no tracker host or ids on GitHub.
+- Evidence (CPB-24): when the work has a plan, the PR body also holds its `## Result` lines and, for each Proof item
+  that names `(evidence: <path>)`, the path with the `Verdict:` line of its `report.md` and the screenshots linked
+  (committed paths of the pushed branch). A change that touches a screen or a user flow (the intent's UI states bullet
+  is not `N/A`, or no intent and the diff changes UI files) whose evidence is missing is a stop: run the
+  `runtime-verify` skill first, or write `not run: <reason>` in the PR and ask the owner before merging.
 - Then wait for CI and read the PR. MERGEABLE only means no conflict; it says nothing about checks.
   - CI: `gh pr checks <pr> --watch --fail-fast`; when CI can outlast the shell's time limit, run it in the background
     (or ask `gh pr checks <pr>` again every minute): the state is kept on GitHub, so a cut watch is simply run again.
@@ -165,6 +170,7 @@ serves the change (or the deploy is explicitly "not run"), the ticket is in its 
 
 | Date | What happened | What changed |
 |---|---|---|
+| 03/12/2026 | CPB-24: step 4 asks for the plan's Result lines and the evidence in the PR body and stops a UI change that has none | Not yet run once by a fresh agent on a scratch repo (not run: owner asked for the whole run in one go) |
 | 02/12/2026 | Owner decision (CPB-22): merge on its own also when the merge publishes or deploys. Dry-run trial by a fresh agent on five cases (CI deploy with and without `## Ship`, a manual `vercel --prod`, a tag and release, a repo line keeping merges with the owner): the first four were decided as meant; the fifth still stopped, and the hosting-link check for a repo with no link was a guess | Step 5 and Read-first follow the global override of a repo's ask line (fixed in that repo's next PR); a merge that cuts a release or publishes a package still stops; the hosting-link check applies when the repo has one |
 | 26/11/2026 | Dry-run trial of v5 by a fresh agent on a scratch repo (no remote): the five CI and comment cases were decided as meant. Guesses left: the ticket key from the branch name, which Verify wins when `## Ship` and `## Verify` both exist, the main checkout being the task worktree in step 7, a CI fix at EASY | A CI or comment fix is rated again with the whole diff and reviewed as that rating asks; review fixes: comments read late and again before merge, `CHANGES_REQUESTED`, a long CI watch, owner-approval content is a merge stop; the other guesses are left for the next real run |
 | 26/11/2026 | Moved into this repo; the line naming two repos that keep merges with the owner became the general rule. Compared with Claude Code's built-in `/ship` (commit, push, PR, same-session review, watches CI and comments up to 7 days, never merges). It watches CI; this skill merged on MERGEABLE without waiting for checks | Step 4 waits for `gh pr checks --watch` (CI that has not registered yet is not "none"; 2 CI fix rounds) and reads conversation and inline PR comments before merge (strangers' comments go to the owner); step 5 points the owner to `/steward` when the merge is theirs; v5 |

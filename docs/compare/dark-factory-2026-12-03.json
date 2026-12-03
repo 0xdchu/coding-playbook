@@ -1,0 +1,111 @@
+{
+  "periods": {
+    "before": [
+      "2026-10-16",
+      "2026-11-09"
+    ],
+    "after": [
+      "2026-11-12",
+      "2026-12-02"
+    ]
+  },
+  "repos_scanned": 45,
+  "before": {
+    "owner_log": {
+      "messages": 1176,
+      "active_days": 21,
+      "calendar_days": 25,
+      "messages_per_active_day": 56.0,
+      "sittings": 175,
+      "owner_minutes_estimated": 3407,
+      "owner_minutes_per_active_day": 162,
+      "to_reduce_share": 0.18,
+      "merge_messages": 200,
+      "status_messages": 83,
+      "incident_messages": 35,
+      "messages_in_scanned_repos": 489,
+      "owner_minutes_in_scanned_repos": 1598,
+      "messages_per_merged_pr": 1.28,
+      "owner_minutes_per_merged_pr": 4.19
+    },
+    "cost": {
+      "days_with_data": 8,
+      "usd_total": 533,
+      "usd_per_day": 67
+    },
+    "git": {
+      "commits": 1504,
+      "prs": 381,
+      "rework": 199,
+      "reverts": 2,
+      "active_days": 152,
+      "prs_per_active_day": 2.51,
+      "rework_share": 0.13,
+      "revert_rate": 0.0052,
+      "prs_per_30_days": 457
+    }
+  },
+  "after": {
+    "owner_log": {
+      "messages": 1312,
+      "active_days": 21,
+      "calendar_days": 21,
+      "messages_per_active_day": 62.5,
+      "sittings": 212,
+      "owner_minutes_estimated": 4909,
+      "owner_minutes_per_active_day": 234,
+      "to_reduce_share": 0.11,
+      "merge_messages": 175,
+      "status_messages": 66,
+      "incident_messages": 43,
+      "messages_in_scanned_repos": 776,
+      "owner_minutes_in_scanned_repos": 2999,
+      "messages_per_merged_pr": 1.42,
+      "owner_minutes_per_merged_pr": 5.48
+    },
+    "cost": {
+      "days_with_data": 21,
+      "usd_total": 2823,
+      "usd_per_day": 134
+    },
+    "git": {
+      "commits": 1651,
+      "prs": 547,
+      "rework": 230,
+      "reverts": 3,
+      "active_days": 164,
+      "prs_per_active_day": 3.34,
+      "rework_share": 0.14,
+      "revert_rate": 0.0055,
+      "prs_per_30_days": 781
+    }
+  },
+  "cross_project_after": {
+    "chain": {
+      "commits": 1049,
+      "prs": 339,
+      "rework": 139,
+      "reverts": 2,
+      "active_days": 65,
+      "prs_per_active_day": 5.22,
+      "rework_share": 0.13,
+      "revert_rate": 0.0059,
+      "repos": 9,
+      "owner_messages": 637,
+      "owner_messages_per_pr": 1.9
+    },
+    "plain": {
+      "commits": 178,
+      "prs": 64,
+      "rework": 23,
+      "reverts": 0,
+      "active_days": 30,
+      "prs_per_active_day": 2.13,
+      "rework_share": 0.13,
+      "revert_rate": 0.0,
+      "repos": 4,
+      "owner_messages": 49,
+      "owner_messages_per_pr": 0.8
+    }
+  }
+}

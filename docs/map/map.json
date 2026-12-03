@@ -10,6 +10,9 @@
   },
   "left_out": {
     "maint/switch-test/switch-test.py": "the model-switch test kit, run by hand on release day; not on any session's path",
-    "maint/cost-report.py": "a cost report the owner runs by hand; not on any session's path"
+    "maint/cost-report.py": "a cost report the owner runs by hand; not on any session's path",
+    "tools/df-compare.py": "a comparison report the owner runs by hand; not on any session's path",
+    "skills/runtime-verify/scripts/runtime-verify.mjs": "run by a session only to prove a screen change in a repo being verified; not part of this repo's own path",
+    "skills/runtime-verify/scripts/self-test.mjs": "the self-test of runtime-verify.mjs, run by check.py"
   }
 }
