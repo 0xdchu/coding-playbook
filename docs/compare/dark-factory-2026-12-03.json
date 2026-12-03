@@ -30,8 +30,8 @@
     },
     "cost": {
       "days_with_data": 8,
-      "usd_total": 533,
-      "usd_per_day": 67,
+      "usd_total": 532,
+      "usd_per_day": 66,
       "verification_lower_bound": {
         "reviewer_roles": [
           "reviewer",
@@ -57,8 +57,10 @@
       "reverted_before_eligible": 0,
       "eligible_prs": 381,
       "followed_by_possible_fix": 127,
+      "followed_by_fix_pr": 19,
       "followed_by_revert": 0,
       "possible_fix_share": 0.3333,
+      "fix_pr_share": 0.0499,
       "revert_share": 0.0
     }
   },
@@ -109,8 +111,10 @@
       "reverted_before_eligible": 1,
       "eligible_prs": 433,
       "followed_by_possible_fix": 222,
+      "followed_by_fix_pr": 62,
       "followed_by_revert": 0,
       "possible_fix_share": 0.5127,
+      "fix_pr_share": 0.1432,
       "revert_share": 0.0
     }
   },
@@ -146,8 +150,10 @@
     "merged_prs": 200,
     "eligible_prs": 200,
     "followed_by_possible_fix": 111,
+    "followed_by_fix_pr": 15,
     "followed_by_revert": 0,
     "possible_fix_share": 0.555,
+    "fix_pr_share": 0.075,
     "revert_share": 0.0,
     "line": 0.005,
     "within_line": true,
@@ -156,7 +162,7 @@
   "lead_time": {
     "exit": 0,
     "asked": 100,
-    "candidates": 1148,
+    "candidates": 1154,
     "measured": 100,
     "not_read": 0,
     "not_started_in_time": 0,
