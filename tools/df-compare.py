@@ -287,10 +287,13 @@ def gh_json(gh, repo, endpoint, jq, timeout=20):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def pr_hours(gh, repo, slug, number):
-    """Hours from the authored date of a PR's first commit to its merge, or None when the API cannot say."""
+def pr_hours(gh, repo, slug, number, deadline=None):
+    """Hours from the authored date of a PR's first commit to its merge, None when the API cannot say, "late" when the
+    deadline (time.monotonic()) passed before a request could start."""
     try:
         merged = gh_json(gh, repo, f"repos/{slug}/pulls/{number}", ".merged_at // empty")
+        if deadline is not None and time.monotonic() > deadline:
+            return "late"
         first = gh_json(gh, repo, f"repos/{slug}/pulls/{number}/commits?per_page=100", "[.[].commit.author.date] | min // empty")
         if not merged or not first:
             return None
@@ -307,13 +310,19 @@ def lead_time(repos, n=100, today=None, gh=None, budget=300, workers=4, days=120
         return 2, {"error": "gh is not installed"}
     today = today or dt.datetime.now(dt.timezone.utc).date()
     span = ((today - dt.timedelta(days=days)).isoformat(), today.isoformat())
-    candidates, skipped, seen = [], 0, set()
+    first_repo = next(iter(repos), None)
+    if first_repo is not None and subprocess.run([gh, "auth", "status"], cwd=first_repo, capture_output=True, stdin=subprocess.DEVNULL).returncode != 0:
+        return 2, {"error": "gh is not signed in"}
+    candidates, skipped, seen, listed = [], 0, set(), set()
     for repo in repos:
         m = GITHUB_REMOTE.search(git(repo, "remote", "get-url", "origin").strip())
         if not m:
             skipped += 1
             continue
         for pr in repo_prs(repo, span, today, seen):
+            if (m[1].lower(), m[2].lower(), pr["number"]) in listed:  # a PR seen through two commits or two clones counts once
+                continue
+            listed.add((m[1].lower(), m[2].lower(), pr["number"]))
             candidates.append((pr["merged"], repo, f"{m[1]}/{m[2]}", pr["number"]))
     candidates.sort(key=lambda c: c[0], reverse=True)
     chosen = candidates[:n]
@@ -322,7 +331,7 @@ def lead_time(repos, n=100, today=None, gh=None, budget=300, workers=4, days=120
     def one(c):
         if time.monotonic() - started > budget:
             return "late"
-        return pr_hours(gh, c[1], c[2], c[3])
+        return pr_hours(gh, c[1], c[2], c[3], started + budget)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, chosen))
@@ -558,6 +567,9 @@ ep = a[1]
 data = {"repos/0xdchu/widgets/pulls/1": "2026-12-01T10:00:00Z", "repos/0xdchu/widgets/pulls/1/commits?per_page=100": "2026-12-01T04:00:00Z",
         "repos/0xdchu/widgets/pulls/2": "2026-12-01T12:00:00Z", "repos/0xdchu/widgets/pulls/2/commits?per_page=100": "2026-11-30T12:00:00Z",
         "repos/0xdchu/widgets/pulls/4": "", "repos/0xdchu/widgets/pulls/4/commits?per_page=100": "2026-11-30T12:00:00Z"}
+if a[:2] == ["auth", "status"]:
+    import os
+    sys.exit(1 if os.environ.get("FAKE_GH_SIGNED_OUT") else 0)
 if ep not in data:
     sys.exit(1)
 print(data[ep])
@@ -570,6 +582,17 @@ print(data[ep])
         expect("lead time: no repo or remote name in the output", ("0xdchu" in json.dumps(res) + lead_time_line(code, res)) or ("widgets" in json.dumps(res)), False)
         code, res = lead_time([lt], n=2, today=day3, gh=str(fakebin / "gh"))
         expect("lead time: only the newest N are asked", (code, res["asked"], res["measured"]), (1, 2, 0))
+        os.environ["FAKE_GH_SIGNED_OUT"] = "1"
+        try:
+            code, res = lead_time([lt], today=day3, gh=str(fakebin / "gh"))
+        finally:
+            del os.environ["FAKE_GH_SIGNED_OUT"]
+        expect("lead time: a gh that is not signed in is exit 2, not 100 PRs not read", (code, "not signed in" in lead_time_line(code, res)), (2, True))
+        code, res = lead_time([lt], today=day3, gh=str(fakebin / "gh"), budget=-1)
+        expect("lead time: past the budget no request starts and the summary says so", (code, res["measured"], res["not_started_in_time"] + res["not_read"]), (1, 0, 4))
+        expect("lead time: two clones of one repo list each PR once", lead_time([lt, lt], today=day3, gh=str(fakebin / "gh"))[1]["candidates"], 4)
+        bad = subprocess.run([sys.executable, __file__, "--lead-time", "--n", "-1", "--roots", str(tmp / "lt-root")], capture_output=True, text=True)
+        expect("lead time: --n below 1 is refused", bad.returncode != 0, True)
         old_path = os.environ.get("PATH", "")
         os.environ["PATH"] = str(tmp / "nowhere")
         try:
@@ -637,7 +660,7 @@ def main(argv):
     ap.add_argument("--after", nargs=2, default=AFTER, metavar=("FROM", "TO"))
     ap.add_argument("--ready", action="store_true", help="exit 0 when the last 200 eligible PRs have a revert share of 0.5 %% or less")
     ap.add_argument("--lead-time", action="store_true", help="hours from a PR's first commit to its merge, for the newest merged PRs (reads GitHub through gh)")
-    ap.add_argument("--n", type=int, default=100, help="how many merged PRs --lead-time takes (default 100)")
+    ap.add_argument("--n", type=lambda s: int(s) if int(s) >= 1 else sys.exit("--n must be 1 or more"), default=100, help="how many merged PRs --lead-time takes (default 100)")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
