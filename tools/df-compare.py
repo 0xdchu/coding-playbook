@@ -5,6 +5,7 @@ Sources: the owner time log (~/.claude/hil/log.jsonl), git history of the repos 
 maint/cost-report.py (Claude Code transcripts). Observational: the groups were not assigned at random.
 
   df-compare.py [--json | --md] [--roots DIR ...] [--hil FILE] [--before A B] [--after A B]
+  df-compare.py --ready          exit 0 only when the last 200 eligible PRs have a revert share of 0.5 % or less
   df-compare.py --self-test
 
 Standard library only. Prints counts and sources, never message text from the owner log.
@@ -430,11 +431,39 @@ def self_test():
         expect("PR identity: a merge commit takes its title from the body", pr_identity("Merge pull request #7 from x/y", "\nFix the thing\n"), ("7", "Fix the thing"))
         expect("PR identity: a plain commit is no PR", pr_identity("Revert \"x\"", ""), (None, None))
         expect("follow-up summary", (sm["eligible_prs"], sm["followed_by_possible_fix"], sm["followed_by_revert"], sm["revert_share"]), (4, 2, 1, 0.25))
+        def fake(n, reverted, repos=1):
+            return {"repos_scanned": repos, "last_200_eligible_prs": {"eligible_prs": n, "followed_by_revert": reverted,
+                    "revert_share": (reverted / n if n else None), "enough_prs": n >= LAST_N}}
+        expect("ready: 200 PRs, none reverted", ready(fake(200, 0))[0], 0)
+        expect("ready: 200 PRs, 1 reverted is exactly 0.5 %", ready(fake(200, 1))[0], 0)
+        expect("ready: 200 PRs, 2 reverted is above the line", ready(fake(200, 2))[0], 1)
+        expect("ready: 199 PRs is not enough", (ready(fake(199, 0))[0], "not enough PRs" in ready(fake(199, 0))[1]), (1, True))
+        expect("ready: no merged PRs", ready(fake(0, 0))[0], 1)
+        empty = tmp / "empty-root"
+        empty.mkdir()
+        cli = subprocess.run([sys.executable, __file__, "--ready", "--roots", str(empty), "--hil", str(tmp / "none.jsonl")], capture_output=True, text=True)
+        expect("ready: the command line with no repo is exit 2", (cli.returncode, "no repo" in cli.stdout), (2, True))
+        expect("ready: no repo scanned", ready(fake(200, 0, repos=0))[0], 2)
         expect("last 200: too few PRs to judge", (r["last_200_eligible_prs"]["enough_prs"], r["last_200_eligible_prs"]["within_line"]), (False, None))
         expect("last 200: the markdown says so", "fewer than 200 exist" in markdown(r), True)
         expect("a missing log is empty", load_hil(tmp / "none.jsonl"), [])
     print("PASS: df-compare self-test (scratch repos, a log with a bad line, a fake cost tool)")
     return 0
+
+
+def ready(result):
+    """(exit code, one line): ready only with at least LAST_N eligible PRs and a revert share (a `Revert` naming the PR
+    within FOLLOW_DAYS) of REVERT_LINE or less over the last LAST_N of them. A report, never a gate."""
+    last = result["last_200_eligible_prs"]
+    if not result.get("repos_scanned"):
+        return 2, "cannot run: no repo was scanned"
+    counted = f"{last['eligible_prs']} eligible PRs counted, {last['followed_by_revert']} reverted within {FOLLOW_DAYS} days"
+    if not last["enough_prs"]:
+        return 1, f"NOT READY: not enough PRs ({counted}; {LAST_N} needed)"
+    share = last["revert_share"]
+    if share > REVERT_LINE:
+        return 1, f"NOT READY: {counted}, share {share:.2%} is above {REVERT_LINE:.1%}"
+    return 0, f"READY: {counted}, share {share:.2%} is at or below {REVERT_LINE:.1%} (counts a Revert that names the PR; a fix-forward or an unnamed revert is not seen)"
 
 
 def main(argv):
@@ -445,11 +474,16 @@ def main(argv):
     ap.add_argument("--hil", default="~/.claude/hil/log.jsonl")
     ap.add_argument("--before", nargs=2, default=BEFORE, metavar=("FROM", "TO"))
     ap.add_argument("--after", nargs=2, default=AFTER, metavar=("FROM", "TO"))
+    ap.add_argument("--ready", action="store_true", help="exit 0 when the last 200 eligible PRs have a revert share of 0.5 %% or less")
     ap.add_argument("--self-test", action="store_true")
     a = ap.parse_args(argv)
     if a.self_test:
         return self_test()
     result = compute(a.roots, a.hil, tuple(a.before), tuple(a.after), HERE.parent / "maint" / "cost-report.py")
+    if a.ready:
+        code, line = ready(result)
+        print(line)
+        return code
     print(markdown(result) if a.md else json.dumps(result, indent=2))
     return 0
 
