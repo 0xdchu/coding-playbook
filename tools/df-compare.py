@@ -699,9 +699,9 @@ print(data[ep])
         expect("fix-forward: a fix to a document does not", fprs["7"], False)
         expect("fix-forward: the share counts eligible PRs only (a young PR is out)", (follow_summary(fall)["followed_by_fix_pr"], follow_summary(fall)["eligible_prs"]), (2, 11))
         mk = lambda fix, hours=None, eligible=True: {"eligible": eligible, "followed_fix_pr": fix, "fix_hours": hours}
-        spread = fix_forward_spread([[mk(True, 1), mk(True, 2), mk(True, 30), mk(False)], [mk(True, 5), mk(False), mk(False), mk(False)],
+        spread = fix_forward_spread([[mk(True, 1), mk(True, 2), mk(True, 24), mk(True, 30), mk(False)], [mk(True, 5), mk(False), mk(False), mk(False)],
                                      [mk(False), mk(False)], [mk(True, 1, eligible=False)]])
-        expect("fix-forward spread: counts, top repo, rest and speed", (spread["repos_with_fix_forward"], spread["top_repo_share_of_fix_forwards"], spread["share_without_top_repo"], spread["within_24h_share"], spread["median_hours"]), (2, 0.75, 0.1667, 0.75, 2))
+        expect("fix-forward spread: counts, top repo, rest and speed", (spread["repos_with_fix_forward"], spread["top_repo_share_of_fix_forwards"], spread["share_without_top_repo"], spread["within_24h_share"], spread["median_hours"]), (2, 0.8, 0.1667, 0.8, 5))
         expect("fix-forward spread: none gives blanks, never zero", fix_forward_spread([[mk(False)]])["top_repo_share_of_fix_forwards"], None)
         expect("fix-forward spread: only the top repo leaves the rest blank", fix_forward_spread([[mk(True, 1)]])["share_without_top_repo"], None)
         expect("fix-forward spread: reaches the report without a repo name", "fix_forward_spread" in json.dumps(r["after"]["after_merge_7_days"]), True)

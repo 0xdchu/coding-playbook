@@ -31,6 +31,6 @@ Design: not needed: one function over per-repo lists.
 3. `python3 maint/check.py` passes, `sdlc-check.py map .` 0 gaps. (O1, O2, O3)
 
 ## Result
-1. PASS, self-test: spread 2 repos, top share 0.75, share without top 0.1667, within 24 h 0.75, median 2 h; blanks for none and for one repo; the ineligible PR is out; hours 24.0 on the fixture and blank when none.
+1. PASS, self-test: spread 2 repos, top share 0.8, share without top 0.1667, within 24 h 0.8 (a fix at exactly 24 h counts), median 5 h; blanks for none and for one repo; the ineligible PR is out; hours 24.0 on the fixture and blank when none.
 2. PASS, real run: before 4 repos, top 47.4 %, without it 2.8 %, 94.7 % within 24 h, median 1.83 h; after 7 repos, top 56.5 %, without it 6.9 %, 80.7 % within 24 h, median 4.3 h; the report says a rise remains without the top repo (2.8 % to 6.9 %).
 3. PASS, `maint/check.py`, `sdlc-check.py map .` 0 gaps.
