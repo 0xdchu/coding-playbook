@@ -58,9 +58,11 @@
       "eligible_prs": 381,
       "followed_by_possible_fix": 127,
       "followed_by_fix_pr": 19,
+      "followed_by_nearest_fix": 8,
       "followed_by_revert": 0,
       "possible_fix_share": 0.3333,
       "fix_pr_share": 0.0499,
+      "nearest_fix_share": 0.021,
       "revert_share": 0.0,
       "fix_forward_spread": {
         "repos_with_fix_forward": 4,
@@ -103,9 +105,9 @@
       }
     },
     "git": {
-      "commits": 1652,
+      "commits": 1638,
       "prs": 548,
-      "rework": 230,
+      "rework": 229,
       "reverts": 3,
       "active_days": 164,
       "prs_per_active_day": 3.34,
@@ -119,9 +121,11 @@
       "eligible_prs": 433,
       "followed_by_possible_fix": 222,
       "followed_by_fix_pr": 62,
+      "followed_by_nearest_fix": 19,
       "followed_by_revert": 0,
       "possible_fix_share": 0.5127,
       "fix_pr_share": 0.1432,
+      "nearest_fix_share": 0.0439,
       "revert_share": 0.0,
       "fix_forward_spread": {
         "repos_with_fix_forward": 7,
@@ -165,9 +169,11 @@
     "eligible_prs": 200,
     "followed_by_possible_fix": 111,
     "followed_by_fix_pr": 15,
+    "followed_by_nearest_fix": 7,
     "followed_by_revert": 0,
     "possible_fix_share": 0.555,
     "fix_pr_share": 0.075,
+    "nearest_fix_share": 0.035,
     "revert_share": 0.0,
     "line": 0.005,
     "within_line": true,
@@ -176,12 +182,12 @@
   "lead_time": {
     "exit": 0,
     "asked": 100,
-    "candidates": 1157,
+    "candidates": 1162,
     "measured": 100,
     "not_read": 0,
     "not_started_in_time": 0,
     "repos_skipped": 1,
-    "median_hours": 0.03,
+    "median_hours": 0.05,
     "p90_hours": 1.59
   }
 }
