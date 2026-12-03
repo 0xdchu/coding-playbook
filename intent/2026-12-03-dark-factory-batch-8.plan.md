@@ -1,4 +1,4 @@
-status: verified
+status: shipped (PR #69)
 
 # Plan: dark factory batch 8 (CPB-31)
 
