@@ -420,6 +420,10 @@ def consider(hook, session, dry):
     if not top.is_dir():
         return f"{label}: the run's work tree is gone; not woken"
     sandbox_note = ""
+    resolved = Path(cwd).resolve()
+    if not sandbox_off() and (resolved == Path("/tmp") or Path("/tmp") in resolved.parents) and top.resolve() not in (resolved, *resolved.parents):
+        # the sandbox's /tmp is empty, so a session folder there would be gone and `claude --resume` would not find it
+        return f"{label}: its session's working directory {resolved} is under /tmp, which the sandbox hides; not woken"
     if sandbox_off():
         sandbox_note = ", sandbox off"
     else:
@@ -684,7 +688,7 @@ binds = [opts[j + 1] for j, x in enumerate(opts) if x == "--bind"]
 shim = tempfile.mkdtemp()
 open_mode = bool(os.environ.get("FAKE_BWRAP_OPEN"))
 for name, body in (("touch", "import os, sys\\np = os.path.realpath(sys.argv[1])\\nif not any(p == b or p.startswith(b.rstrip('/') + '/') for b in os.environ['FAKE_BINDS'].split(':')):\\n    sys.exit('Read-only file system')\\nopen(p, 'a').close()\\n"),
-                   ("ls", "import os, sys\\np = os.path.realpath(sys.argv[1])\\nsys.exit(0 if os.path.exists(p) and not (p.startswith('/tmp/') and not any(p == b or p.startswith(b.rstrip('/') + '/') for b in os.environ['FAKE_BINDS'].split(':'))) else 2)\\n")):
+                   ("ls", "import os, sys\\np = os.path.realpath(sys.argv[1])\\nsys.exit(0 if os.environ.get('FAKE_TMP_VISIBLE') or os.path.exists(p) and not (p.startswith('/tmp/') and not any(p == b or p.startswith(b.rstrip('/') + '/') for b in os.environ['FAKE_BINDS'].split(':'))) else 2)\\n")):
     open(os.path.join(shim, name), "w").write("#!" + sys.executable + "\\n" + body)
     os.chmod(os.path.join(shim, name), 0o755)
 env = dict(os.environ, PATH=shim + ":" + os.environ["PATH"], FAKE_BINDS=":".join(binds + (["/"] if open_mode else [])))
@@ -837,13 +841,32 @@ sys.exit(code)
         # the allowed tree is the run's `top`, not the transcript's folder
         setup()
         transcript_file = project / f"{old}.jsonl"
-        transcript_file.write_text(json.dumps({"type": "user", "cwd": str(tmp)}) + "\n" + json.dumps({"type": "assistant", "message": {"model": "claude-haiku-5-5"}}) + "\n")
+        elsewhere = Path(tempfile.mkdtemp(dir="/var/tmp")) if os.path.isdir("/var/tmp") else home / "elsewhere"  # outside /tmp, which the sandbox empties
+        elsewhere.mkdir(exist_ok=True)
+        transcript_file.write_text(json.dumps({"type": "user", "cwd": str(elsewhere)}) + "\n" + json.dumps({"type": "assistant", "message": {"model": "claude-haiku-5-5"}}) + "\n")
         os.utime(transcript_file, (time.time() - 7200, time.time() - 7200))
         (tmp / "bwrap.jsonl").unlink(missing_ok=True)
         out = tick_()
         binds = [r[j + 1] for r in (json.loads(x) for x in lines(tmp / "bwrap.jsonl")) for j, x in enumerate(r) if x == "--bind"]
-        if "woken as session" not in out or str(tmp) in binds or str(repo) not in binds:
+        if "woken as session" not in out or str(elsewhere) in binds or str(tmp) in binds or str(repo) not in binds:
             failures.append(f"a session whose transcript folder is not the run's work tree got another tree writable: {out!r} {binds}")
+        shutil.rmtree(elsewhere, ignore_errors=True)
+        setup(top=str(tmp / "gone"))
+        expect_no_wake("a run whose work tree is gone", has="work tree is gone")
+        if str(tmp).startswith("/tmp/"):  # the sandbox's /tmp is empty: a session folder there would vanish
+            setup()
+            transcript_file.write_text(json.dumps({"type": "user", "cwd": str(tmp / "bin")}) + "\n" + json.dumps({"type": "assistant", "message": {"model": "claude-haiku-5-5"}}) + "\n")
+            os.utime(transcript_file, (time.time() - 7200, time.time() - 7200))
+            expect_no_wake("a session folder under /tmp outside the work tree", has="under /tmp")
+        setup()
+        expect_no_wake("a /tmp that is visible in the sandbox", has="/tmp is visible", FAKE_TMP_VISIBLE="1")
+        if os.path.isdir("/var/tmp"):  # the probe's /tmp marker must not follow TMPDIR (macOS, or a set one)
+            other = tempfile.mkdtemp(dir="/var/tmp")
+            setup()
+            out = tick_(TMPDIR=other)
+            shutil.rmtree(other, ignore_errors=True)
+            if "woken as session" not in out:
+                failures.append(f"the probe's /tmp marker followed TMPDIR: {out!r}")
         setup()
         expect_no_wake("a sandbox that is open (writes outside land)", has="not refused", FAKE_BWRAP_OPEN="1")
         setup()
