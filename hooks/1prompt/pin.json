@@ -1,8 +1,8 @@
 {
   "repo": "0xdchu/1prompt",
-  "commit": "0101ba66cd62c82ec6e0f2888f7823297d0ece1b",
+  "commit": "a586b00994c462748c6c5569b08cc4b42a758ec7",
   "files": {
-    "agent-guard.py": "753729fde86f15f81d8a239d635f6ee6e8fb7d340df56b9ef0b2cd7700fdf52c",
+    "agent-guard.py": "b0a5f8800eaf5591b655e57a0b0322993d914a35bded9cd909400019fcb58bdb",
     "autonomous-settings.json": "1934588532b9c37cabc1b5b83b2e60c319e732a6ccdead48cb0988249f625ba6"
   }
 }

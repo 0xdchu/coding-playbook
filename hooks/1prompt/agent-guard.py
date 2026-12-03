@@ -2391,6 +2391,7 @@ def host_list_test():
     that cannot be read blocks every command but reading."""
     global HOST_LIST
     bad, saved_home, saved_cwd, saved_list = [], os.environ.get("HOME"), CONTEXT["cwd"], HOST_LIST
+    saved_xdg = os.environ.pop("XDG_CONFIG_HOME", None)  # the guard builds unit paths from it, so the scratch home's ~/.config must be used
     HOST_LIST = "~/.claude/boundary-paths.txt"  # under the scratch home below
     with tempfile.TemporaryDirectory() as tmp:
         home = os.path.realpath(os.path.join(tmp, "home"))
@@ -2528,6 +2529,8 @@ def host_list_test():
         if "boundary-paths.txt unreadable" not in " ".join(guard_fingerprint()["status"]):
             bad.append("host watch: an unreadable list is not named in the guard fingerprint")
     HOST_LIST = saved_list
+    if saved_xdg is not None:
+        os.environ["XDG_CONFIG_HOME"] = saved_xdg
     if saved_home is None:
         os.environ.pop("HOME", None)
     else:
