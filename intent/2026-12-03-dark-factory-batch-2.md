@@ -1,5 +1,5 @@
 ---
-status: building   # owner, 2026-12-03: "continue improving until the dark factory is ready" (one-prompt run)
+status: shipped (PR #57)
 ---
 # Dark factory batch 2: red-green proof, error to guardrail, boundary template, post-merge defect rate
 
