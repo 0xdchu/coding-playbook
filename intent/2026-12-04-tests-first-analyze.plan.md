@@ -1,4 +1,4 @@
-status: building # draft → planned → building → verified
+status: verified # draft → planned → building → verified
 
 # Plan: locked tests first and a plan check before the build (CPB-32)
 
