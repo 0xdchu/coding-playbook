@@ -32,11 +32,12 @@ exist. An intent without `## Coverage` (written before this) is reported and pas
 
 `analyze` checks a plan before its first dispatch (CPB-32); it reads the plan and its intent and runs nothing. Each
 gap is one line: no intent beside the plan (`<stem>.md` for `<stem>.plan.md`); an intent whose frontmatter `status:`
-is missing or `draft`; no `## Tasks`; no numbered `## Proof`; the Outcome trace that `converge` runs (below); not
+is missing or `draft` (any case; frontmatter with no closing `---` counts as missing); no `## Tasks`; no numbered `## Proof`; the Outcome trace that `converge` runs (below); not
 exactly one `Tests first:` line outside fenced code, or one that is neither `Tests first: T<n>` nor `Tests first: not
-needed: <reason>`. When it names a task: the task is missing or marked `not needed`; another task, not marked `not
+needed: <reason>`. When it names a task: the task is missing or marked `not needed`, or it is the plan's only live task; another task, not marked `not
 needed`, lacks one of its `allow` globs, written the same, in its `forbid` (the lock agent-guard enforces on builders);
-no Proof item's `(redgreen: …)` marker has all its test paths inside that task's contract.
+no Proof item's `(redgreen: …)` marker has a command and all its test paths inside that task's contract
+(relative, no `..`).
 `converge` compares a plan with its branch: the paths changed since the merge base with `--base` (default
 `origin/main`, else `main`), the working tree and untracked files included. It also reports `floor:` notes when the
 diff or an untracked file adds a linter or type-checker suppression (the kinds in `SUPPRESSION_KINDS`: `noqa`,
@@ -1274,11 +1275,11 @@ def tests_first_lines(text):
 
 def intent_status(text):
     """The first word of the `status:` line in the intent's frontmatter, or None."""
-    if not text.startswith("---"):
+    if not text.startswith("---") or "\n---" not in text[3:]:
         return None
-    head = text.split("\n---", 1)[0]
-    m = re.search(r"^status:\s*([^\s#]+)", head, re.M)
-    return m[1] if m else None
+    head = text[3:].split("\n---", 1)[0]
+    m = re.search(r"^status:[ \t]*([^\s#]+)", head, re.M)
+    return m[1].lower() if m else None
 
 
 def analyze(plan_path):
@@ -1323,21 +1324,23 @@ def analyze(plan_path):
     if test["not_needed"]:
         gaps.append(f"`Tests first: {value}` names a task marked `not needed`")
         return notes, gaps
-    for t in tasks:
-        if t is test or t["not_needed"]:
-            continue
+    others = [t for t in tasks if t is not test and not t["not_needed"]]
+    if not others:
+        gaps.append(f"{value} is the plan's only live task: the code needs a task of its own, which forbids {value}'s paths")
+    for t in others:
         missing = [g for g in test["allow"] if g not in t["forbid"]]
         if missing:
             gaps.append(f"{t['id']} does not forbid the locked test path(s) of {value}: "
                         + " ".join(f"`{g}`" for g in missing) + " (write each, as written there, in its `- forbid:`)")
     in_contract = guard().in_contract
     contract = {"allow": test["allow"], "forbid": test["forbid"]}
-    items = [(n, m[1].split()) for n in sorted(proof) for m in REDGREEN_MARK.finditer(proof[n])]
-    if not any(tests and all(in_contract(x, contract) for x in tests) for _, tests in items):
+    items = [(m[1].split(), m[2]) for n in sorted(proof) for m in REDGREEN_MARK.finditer(proof[n])]
+    safe = lambda x: not Path(x).is_absolute() and ".." not in Path(x).parts and in_contract(x, contract)
+    if not any(tests and cmd.strip() and all(safe(x) for x in tests) for tests, cmd in items):
         gaps.append(f"no Proof item proves {value}'s tests red then green: write `(redgreen: <test paths>; <command>)` "
                     f"with test paths inside {value}'s `allow`")
     else:
-        notes.append(f"tests first: {value}, locked for {sum(1 for t in tasks if t is not test and not t['not_needed'])} other task(s)")
+        notes.append(f"tests first: {value}, locked for {len(others)} other task(s)")
     return notes, gaps
 
 
@@ -2051,25 +2054,28 @@ def self_test():
             plan.write_text(plan_text)
             return analyze(plan)[1]
 
+        def heads(*a):  # the first gap, or "" (no IndexError when a check is broken and gives none)
+            return (an(*a) or [""])[0]
+
         good = "status: draft\n\nTests first: T1\n\n## Tasks\n" + t1 + t2 + t3 + good_proof
         expect("analyze: a complete plan with a locked test task", an(good), [])
         expect("analyze: the pass note", analyze(plan)[0][-1], "tests first: T1, locked for 2 other task(s)")
         nn = "Tests first: not needed: a screen.\n## Tasks\n" + t2 + good_proof.replace("(redgreen: tests/test_a.py; make test) ", "")
         expect("analyze: tests first not needed", an(nn), [])
         expect("analyze: no intent", [g[:26] for g in an(good, None)], ["no intent beside the plan "])
-        expect("analyze: a draft intent", an(good, good_intent.replace("approved  # ok", "draft"))[0][:40],
+        expect("analyze: a draft intent", heads(good, good_intent.replace("approved  # ok", "draft"))[:40],
                "2026-12-04-x.md is not approved (its fro")
-        expect("analyze: no frontmatter", an(good, good_intent.split("---\n", 2)[2])[0][:40], "2026-12-04-x.md is not approved (its fro")
+        expect("analyze: no frontmatter", heads(good, good_intent.split("---\n", 2)[2])[:40], "2026-12-04-x.md is not approved (its fro")
         expect("analyze: no Tasks", an("Tests first: not needed: x.\n" + good_proof), ["no `## Tasks` section"])
         expect("analyze: no Proof", [g[:24] for g in an("Tests first: T1\n## Tasks\n" + t1 + t2 + t3)],
                ["no numbered `## Proof` i", "no Proof item proves T1'"])
         expect("analyze: an Outcome nobody proves", an(good.replace(" (O2)", "")),
                ["outcome 2 is named by no Proof item (write `(O2)` on the Proof items that prove it)"])
-        expect("analyze: a Proof naming no Outcome", an(good.replace("(O2)", "(O2, O7)"))[0][:20], "proof 2 names O7, wh")
-        expect("analyze: no Tests first line", an(good.replace("Tests first: T1\n", ""))[0][:36], "0 `Tests first:` lines; write one: `")
-        expect("analyze: two Tests first lines", an("Tests first: T1\n" + good)[0][:8], "2 `Tests")
+        expect("analyze: a Proof naming no Outcome", heads(good.replace("(O2)", "(O2, O7)"))[:20], "proof 2 names O7, wh")
+        expect("analyze: no Tests first line", heads(good.replace("Tests first: T1\n", ""))[:36], "0 `Tests first:` lines; write one: `")
+        expect("analyze: two Tests first lines", heads("Tests first: T1\n" + good)[:8], "2 `Tests")
         expect("analyze: a Tests first line in a fence is not read",
-               an(good.replace("Tests first: T1\n", "```\nTests first: T1\n```\n"))[0][:8], "0 `Tests")
+               heads(good.replace("Tests first: T1\n", "```\nTests first: T1\n```\n"))[:8], "0 `Tests")
         expect("analyze: an empty Tests first", an(good.replace("Tests first: T1", "Tests first:")),
                ["`Tests first: `: write `Tests first: T<n>` or `Tests first: not needed: <reason>`"])
         expect("analyze: not needed with no reason", len(an(good.replace("Tests first: T1", "Tests first: not needed:"))), 1)
@@ -2086,6 +2092,23 @@ def self_test():
         expect("analyze: no redgreen item", [g[:39] for g in an(good.replace("(redgreen: tests/test_a.py; make test) ", ""))],
                ["no Proof item proves T1's tests red the"])
         expect("analyze: a redgreen path outside the test task", len(an(good.replace("tests/test_a.py;", "src/test_a.py;"))), 1)
+        two = good.replace("- allow: `tests/**`\n- check", "- allow: `tests/**` `fixtures/**`\n- check", 1)
+        expect("analyze: every glob of the test task is forbidden, not any one",
+               [(g[:2], "locked test path(s) of T1: `fixtures/**` (" in g) for g in an(two)], [("T2", True), ("T3", True)])
+        own = good.replace("- allow: `tests/**`\n- check", "- allow: `tests/**`\n- forbid: `tests/data/**`\n- check", 1)
+        expect("analyze: a redgreen path the test task itself forbids",
+               [g[:30] for g in an(own.replace("tests/test_a.py;", "tests/data/x.py;"))], ["no Proof item proves T1's test"])
+        expect("analyze: a redgreen with no path", len(an(good.replace("tests/test_a.py;", ";"))), 1)
+        expect("analyze: a redgreen path with ..", len(an(good.replace("tests/test_a.py;", "tests/../src/b.py;"))), 1)
+        expect("analyze: a redgreen with no command", len(an(good.replace("; make test)", "; )"))), 1)
+        expect("analyze: the test task alone", an("Tests first: T1\n## Tasks\n" + t1 + good_proof),
+               ["T1 is the plan's only live task: the code needs a task of its own, which forbids T1's paths"])
+        expect("analyze: Draft in another case", heads(good, good_intent.replace("approved  # ok", "Draft"))[:28],
+               "2026-12-04-x.md is not appro")
+        expect("analyze: an empty status before another key",
+               heads(good, good_intent.replace("approved  # ok", "\nowner: x"))[:28], "2026-12-04-x.md is not appro")
+        expect("analyze: no closing frontmatter", heads(good, "---\n# X\nstatus: approved\n## Outcome\n1. a\n2. b\n")[:28],
+               "2026-12-04-x.md is not appro")
         expect("analyze: one redgreen path outside is no proof", len(an(good.replace("tests/test_a.py;", "tests/test_a.py src/b.py;"))), 1)
         an(good)
         out = subprocess.run([sys.executable, __file__, "analyze", str(plan)], capture_output=True, text=True)
