@@ -105,6 +105,7 @@ Feed only the intent file into plan mode. For large or architectural work, split
 - **Files**: every file that will be touched, in the order of work.
 - **Risks**: what could break, and the check that would catch it.
 - **Design** (when the work adds a component, stores data, talks to an outside service or starts a project; otherwise `Design: not needed: <reason>`): the parts and how they talk (a small text diagram), the stack chosen and why, the data model (entities, fields, keys, or the JSON shape), a table with one row per outside service (auth, the fields it needs, its limits), the permissions, environment variables (names only, never values) and hosts it needs, and for a new project the folder tree.
+- **Tests first** (one line, `Tests first: T<n>` or `Tests first: not needed: <reason>`): when an Outcome item can be proved by an automated test and the work adds or changes behaviour, task T<n> writes only those tests, before any code (its `allow` names test paths only, and the code has at least one task of its own), and every other task lists each of T<n>'s `allow` globs, written the same, under its `- forbid:`, so agent-guard refuses a builder's edit to a locked test. T<n>'s `- check:` must pass while the code is still missing, so it only parses the test files, without resolving what they import (`python3 -m py_compile <test files>`, `node --check <file>`); never the test suite, a test collection, a type check or a compiler that resolves names (Go, TypeScript, Rust, Java), which fail while the tests call code that does not exist yet. For such a language use a parse-only check (its formatter in check mode). A Proof item proves them red then green with the `redgreen` marker (Phase 4), its test paths (files, not globs) inside T<n>'s `allow`. Write `not needed: <reason>` when no test can come first: a screen proved with `runtime-verify`, a refactor proved with `oracle`, a document, tests that live in the code's own file.
 - **Tasks**: one entry per builder dispatch, or per step the main session does itself.
 - **Proof**: the commands or evidence that show it is done (test, build, screenshot, curl). "Done" is defined here, before any code is typed. An item names the intent's Outcome items it proves, as `(O1, O3)` on its line, and an item that proves none on its own (a whole-suite run) names none; every Outcome item is named at least once. When the work changes how someone installs or uses it, one item checks that the README says so (read it and name the section). When the work adds or changes a step that a userflow event plan measures, one item checks that those events arrive: name them, and use a test that captures the call or the analytics tool's live events. When the intent has a `Usability:` line with tasks, one item records the round's result in counts ("k of N completed task 1", with a link to the findings file); before real users exist its Result is `not run: <reason>`.
 - **Result**: an empty heading for now, filled in Phase 4.
@@ -135,6 +136,14 @@ The plan starts with its own status line, `status: draft # draft → planned →
 
 A builder task is dispatched with `dispatch.py new <repo> <branch> --task <plan> <id>` (or `dispatch.py contract <tree> --task <plan> <id>`), so the contract comes from the accepted plan and not from flags typed by hand.
 
+Before the first dispatch, run
+
+```
+python3 <coding-playbook>/tools/sdlc-check.py analyze intent/<yyyy-mm-dd>-<slug>.plan.md
+```
+
+It reads only the plan and its intent, and fails while the intent is missing or still `draft`, the plan has no `## Tasks` or no numbered `## Proof`, an Outcome item is named by no Proof item (or a Proof item names one that does not exist), or the `Tests first:` line is missing, doubled or wrong; when it names a task, also while that task is missing, `not needed` or the plan's only live task, another task does not forbid each of its globs, or no `redgreen` Proof item with a command has all its test paths inside its `allow`. Fix the plan until it passes.
+
 `## Proof` is a numbered list. `## Result` has one numbered item per Proof item, each beginning with `PASS`, `FAIL` or `not run: <reason>`, then the numbers (counts, commit, output):
 
 ```markdown
@@ -159,12 +168,13 @@ The repo's normal rules apply (one logical unit at a time; a worktree if tasks r
 
 - If the work departs from the plan → **update plan.md in the same commit**. The diff must match the plan.
 - When coding starts → `status: building`.
+- With `Tests first: T<n>`, T<n> is built and reviewed first: the main session runs the new tests on the old code and gives the reviewer that failing output with the diff, and the reviewer checks the tests against the intent's Outcome items (each fails for the right reason, none tests the implementation's inside). Only then are the tasks that forbid its paths dispatched. The main session keeps to the same lock in its own tasks (agent-guard guards builders only). A locked test that turns out wrong is changed only by T<n> itself (dispatched again, or done by the main session as T<n>), never by dropping another task's `forbid`, and the plan says why in the same commit; the reviewer sees both.
 
 ---
 
 ## Phase 4: Verify
 
-A bug fix proves itself red then green (CPB-25): a Proof item ends with the marker `(redgreen: <test paths>; <command>)` (test files, a semicolon, the command, no closing parenthesis inside it), and `python3 <coding-playbook>/tools/sdlc-check.py redgreen <plan>` runs the command on a scratch copy of the merge base with the branch's test files laid over it (it must fail) and then on the branch (it must pass). A reviewer FAIL leaves a rule behind: the plan gets a `## Guardrails` section with one numbered entry per issue, `<issue> -> `<path of the test, lint rule or check that now stops it>`` or `none: <reason>`, and `converge` fails when a named path does not exist.
+A bug fix, and a plan's tests-first task, proves itself red then green (CPB-25): a Proof item ends with the marker `(redgreen: <test paths>; <command>)` (test files, a semicolon, the command, no closing parenthesis inside it), and `python3 <coding-playbook>/tools/sdlc-check.py redgreen <plan>` runs the command on a scratch copy of the merge base with the branch's test files laid over it (it must fail) and then on the branch (it must pass). A reviewer FAIL leaves a rule behind: the plan gets a `## Guardrails` section with one numbered entry per issue, `<issue> -> `<path of the test, lint rule or check that now stops it>`` or `none: <reason>`, and `converge` fails when a named path does not exist.
 
 A refactor proves it changed no behaviour (CPB-26): a Proof item ends with `(oracle: <command>)` or `(oracle: <command>; ignore: <regex>)`, and `python3 <coding-playbook>/tools/sdlc-check.py oracle <plan>` runs the command in a scratch copy of the merge base and in one of the branch, built the same way: exit code and output must be equal (lines matching the ignore pattern are left out; use it for times and temp paths). The command may hold parentheses, quotes and semicolons: the marker ends at its matching closing parenthesis, and the ignore part starts at the last `; ignore:`. A command that fails on the merge base compared nothing and is a gap, and so is one that prints nothing. Pick a command that exercises the changed code through its public behaviour (a CLI call, a request, a rendered output).
 
@@ -201,7 +211,7 @@ Health checks, cron jobs and alert emails can flag issues by themselves. Convent
 When the owner gives a goal and asks for it to be carried to done, the chain runs as one run:
 - Write the intent and the plan as above, with `## Tasks` and `## Proof`. Run `clarify`; gather every point only
   the owner can settle into one question, asked once at the start. The prompt then counts as the approval of that
-  intent and plan (record it in the status lines).
+  intent and plan (record it in the status lines); then run `analyze` on the plan, before the run starts.
 - Start the run on the plan with the loop tool the global instructions name. From then on, each time the session
   would stop, a Stop hook runs `converge` and hands back what is left (a task untouched, a proof item without a
   result, a FAIL result, a `check:` command that fails when the hook runs it) as the next work. Do the next item; do
