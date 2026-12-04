@@ -1279,7 +1279,7 @@ def intent_status(text):
         return None
     head = text[3:].split("\n---", 1)[0]
     m = re.search(r"^status:[ \t]*([^\s#]+)", head, re.M)
-    return m[1].lower() if m else None
+    return m[1].strip("\"'.,;:").lower() if m else None  # `"draft"`, `draft.` are still draft
 
 
 def analyze(plan_path):
@@ -2107,6 +2107,10 @@ def self_test():
                "2026-12-04-x.md is not appro")
         expect("analyze: an empty status before another key",
                heads(good, good_intent.replace("approved  # ok", "\nowner: x"))[:28], "2026-12-04-x.md is not appro")
+        for quoted in ('"draft"', "'draft'", "draft.", "draft,"):
+            expect(f"analyze: a status {quoted} is still draft",
+                   heads(good, good_intent.replace("approved  # ok", quoted))[:28], "2026-12-04-x.md is not appro")
+        expect("analyze: a quoted approved is approved", an(good, good_intent.replace("approved  # ok", '"approved"')), [])
         expect("analyze: no closing frontmatter", heads(good, "---\n# X\nstatus: approved\n## Outcome\n1. a\n2. b\n")[:28],
                "2026-12-04-x.md is not appro")
         expect("analyze: one redgreen path outside is no proof", len(an(good.replace("tests/test_a.py;", "tests/test_a.py src/b.py;"))), 1)
