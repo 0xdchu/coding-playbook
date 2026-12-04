@@ -1279,7 +1279,8 @@ def intent_status(text):
         return None
     head = text[3:].split("\n---", 1)[0]
     m = re.search(r"^status:[ \t]*([^\s#]+)", head, re.M)
-    return m[1].strip("\"'.,;:").lower() if m else None  # `"draft"`, `draft.` are still draft
+    word = m[1].strip("\"'.,;:").lower() if m else ""  # `"draft"`, `draft.` are still draft
+    return word or None  # `""` is no status
 
 
 def analyze(plan_path):
@@ -2110,6 +2111,9 @@ def self_test():
         for quoted in ('"draft"', "'draft'", "draft.", "draft,"):
             expect(f"analyze: a status {quoted} is still draft",
                    heads(good, good_intent.replace("approved  # ok", quoted))[:28], "2026-12-04-x.md is not appro")
+        for empty in ('""', "''"):
+            expect(f"analyze: a status {empty} is no status",
+                   heads(good, good_intent.replace("approved  # ok", empty))[:28], "2026-12-04-x.md is not appro")
         expect("analyze: a quoted approved is approved", an(good, good_intent.replace("approved  # ok", '"approved"')), [])
         expect("analyze: no closing frontmatter", heads(good, "---\n# X\nstatus: approved\n## Outcome\n1. a\n2. b\n")[:28],
                "2026-12-04-x.md is not appro")
