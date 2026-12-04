@@ -2,6 +2,7 @@
 """Checks the sdlc chain's artifacts (APS-51).
 
     python3 tools/sdlc-check.py clarify <intent.md>
+    python3 tools/sdlc-check.py analyze <plan.md>
     python3 tools/sdlc-check.py converge <plan.md> [--base <ref>] [--checks]
     python3 tools/sdlc-check.py map <repo>
     python3 tools/sdlc-check.py redgreen <plan.md> [--base <ref>]
@@ -29,6 +30,13 @@ It also fails (APS-82):
 named by a Proof item, as `(O1, O3)` on the item's line, and a Proof item must not name an Outcome item that does not
 exist. An intent without `## Coverage` (written before this) is reported and passes.
 
+`analyze` checks a plan before its first dispatch (CPB-32); it reads the plan and its intent and runs nothing. Each
+gap is one line: no intent beside the plan (`<stem>.md` for `<stem>.plan.md`); an intent whose frontmatter `status:`
+is missing or `draft`; no `## Tasks`; no numbered `## Proof`; the Outcome trace that `converge` runs (below); not
+exactly one `Tests first:` line outside fenced code, or one that is neither `Tests first: T<n>` nor `Tests first: not
+needed: <reason>`. When it names a task: the task is missing or marked `not needed`; another task, not marked `not
+needed`, lacks one of its `allow` globs, written the same, in its `forbid` (the lock agent-guard enforces on builders);
+no Proof item's `(redgreen: …)` marker has all its test paths inside that task's contract.
 `converge` compares a plan with its branch: the paths changed since the merge base with `--base` (default
 `origin/main`, else `main`), the working tree and untracked files included. It also reports `floor:` notes when the
 diff or an untracked file adds a linter or type-checker suppression (the kinds in `SUPPRESSION_KINDS`: `noqa`,
@@ -1250,6 +1258,89 @@ def converge(plan_path, base=None, checks=False, find_map_tool=map_tool):
     return notes, gaps
 
 
+TESTS_FIRST = "Tests first:"
+
+
+def tests_first_lines(text):
+    """The text after `Tests first:` on each plan line that starts with it, outside fenced code blocks (CPB-32)."""
+    out, fenced = [], False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        elif not fenced and line.startswith(TESTS_FIRST):
+            out.append(line[len(TESTS_FIRST):].strip())
+    return out
+
+
+def intent_status(text):
+    """The first word of the `status:` line in the intent's frontmatter, or None."""
+    if not text.startswith("---"):
+        return None
+    head = text.split("\n---", 1)[0]
+    m = re.search(r"^status:\s*([^\s#]+)", head, re.M)
+    return m[1] if m else None
+
+
+def analyze(plan_path):
+    """(notes, gaps) for a plan before its first dispatch (CPB-32): the plan against its intent, and its tests-first
+    lock. It reads the two files only; it runs no command and no git."""
+    plan_path = Path(plan_path).resolve()
+    text = plan_path.read_text(encoding="utf-8")
+    notes, gaps = [], []
+    intent = plan_path.with_name(plan_path.name[: -len(".plan.md")] + ".md") if plan_path.name.endswith(".plan.md") else None
+    if intent is None or not intent.is_file():
+        gaps.append(f"no intent beside the plan (`{intent.name if intent else '<stem>.md'}` for `<stem>.plan.md`)")
+    elif intent_status(intent.read_text(encoding="utf-8")) in (None, "draft"):
+        gaps.append(f"{intent.name} is not approved (its frontmatter `status:` is missing or `draft`)")
+    tasks = parse_tasks(text)
+    if tasks is None:
+        gaps.append("no `## Tasks` section")
+    proof = numbered(section(text, "Proof"), "Proof")
+    if not proof:
+        gaps.append("no numbered `## Proof` items")
+    elif intent is not None and intent.is_file():
+        more_notes, more_gaps = trace(plan_path, proof)
+        notes += more_notes
+        gaps += more_gaps
+    lines = tests_first_lines(text)
+    if len(lines) != 1:
+        gaps.append(f"{len(lines)} `Tests first:` lines; write one: `Tests first: T<n>` or `Tests first: not needed: <reason>`")
+        return notes, gaps
+    value = lines[0]
+    if re.fullmatch(r"not needed:\s*\S.*", value):
+        notes.append(f"tests first not needed: {value[len('not needed:'):].strip()}")
+        return notes, gaps
+    if not re.fullmatch(r"T\d+", value):
+        gaps.append(f"`Tests first: {value}`: write `Tests first: T<n>` or `Tests first: not needed: <reason>`")
+        return notes, gaps
+    if tasks is None:
+        return notes, gaps
+    found = [t for t in tasks if t["id"] == value]
+    if not found:
+        gaps.append(f"`Tests first: {value}` names no task of the plan")
+        return notes, gaps
+    test = found[0]
+    if test["not_needed"]:
+        gaps.append(f"`Tests first: {value}` names a task marked `not needed`")
+        return notes, gaps
+    for t in tasks:
+        if t is test or t["not_needed"]:
+            continue
+        missing = [g for g in test["allow"] if g not in t["forbid"]]
+        if missing:
+            gaps.append(f"{t['id']} does not forbid the locked test path(s) of {value}: "
+                        + " ".join(f"`{g}`" for g in missing) + " (write each, as written there, in its `- forbid:`)")
+    in_contract = guard().in_contract
+    contract = {"allow": test["allow"], "forbid": test["forbid"]}
+    items = [(n, m[1].split()) for n in sorted(proof) for m in REDGREEN_MARK.finditer(proof[n])]
+    if not any(tests and all(in_contract(x, contract) for x in tests) for _, tests in items):
+        gaps.append(f"no Proof item proves {value}'s tests red then green: write `(redgreen: <test paths>; <command>)` "
+                    f"with test paths inside {value}'s `allow`")
+    else:
+        notes.append(f"tests first: {value}, locked for {sum(1 for t in tasks if t is not test and not t['not_needed'])} other task(s)")
+    return notes, gaps
+
+
 def self_test():
     failures = []
 
@@ -1945,11 +2036,71 @@ def self_test():
         expect("guardrails: a section with no entries", g("nothing\n"), ["`## Guardrails` has no numbered entries"])
         plan.write_text(tasks + "## Proof\n1. tests\n## Result\n1. PASS\n")
         expect("guardrails: no section, no gap", [x for x in converge(plan, "main")[1] if "uardrail" in x], [])
+    with tempfile.TemporaryDirectory() as tmp:  # analyze (CPB-32): the plan against its intent, before the build
+        d = Path(tmp)
+        intent, plan = d / "2026-12-04-x.md", d / "2026-12-04-x.plan.md"
+        cov = "## Coverage\n" + "".join(f"- {k}: N/A: test.\n" for k in ("Who", "Trigger"))
+        good_intent = "---\nstatus: approved  # ok\n---\n# X\n## Outcome\n1. a\n2. b\n" + cov + "## Open questions\nNone.\n"
+        t1 = "### T1 (builder) tests\n- allow: `tests/**`\n- check: `make test`\n"
+        t2 = "### T2 (builder, parallel) code\n- allow: `src/**`\n- forbid: `tests/**`\n- check: `make test`\n"
+        t3 = "### T3 (main) docs\n- allow: `README.md`\n- forbid: `tests/**` `src/x.py`\n- check: `make lint`\n"
+        good_proof = "## Proof\n1. the tests (redgreen: tests/test_a.py; make test) (O1)\n2. the docs (O2)\n## Result\n"
+
+        def an(plan_text, intent_text=good_intent):
+            intent.write_text(intent_text) if intent_text is not None else intent.unlink(missing_ok=True)
+            plan.write_text(plan_text)
+            return analyze(plan)[1]
+
+        good = "status: draft\n\nTests first: T1\n\n## Tasks\n" + t1 + t2 + t3 + good_proof
+        expect("analyze: a complete plan with a locked test task", an(good), [])
+        expect("analyze: the pass note", analyze(plan)[0][-1], "tests first: T1, locked for 2 other task(s)")
+        nn = "Tests first: not needed: a screen.\n## Tasks\n" + t2 + good_proof.replace("(redgreen: tests/test_a.py; make test) ", "")
+        expect("analyze: tests first not needed", an(nn), [])
+        expect("analyze: no intent", [g[:26] for g in an(good, None)], ["no intent beside the plan "])
+        expect("analyze: a draft intent", an(good, good_intent.replace("approved  # ok", "draft"))[0][:40],
+               "2026-12-04-x.md is not approved (its fro")
+        expect("analyze: no frontmatter", an(good, good_intent.split("---\n", 2)[2])[0][:40], "2026-12-04-x.md is not approved (its fro")
+        expect("analyze: no Tasks", an("Tests first: not needed: x.\n" + good_proof), ["no `## Tasks` section"])
+        expect("analyze: no Proof", [g[:24] for g in an("Tests first: T1\n## Tasks\n" + t1 + t2 + t3)],
+               ["no numbered `## Proof` i", "no Proof item proves T1'"])
+        expect("analyze: an Outcome nobody proves", an(good.replace(" (O2)", "")),
+               ["outcome 2 is named by no Proof item (write `(O2)` on the Proof items that prove it)"])
+        expect("analyze: a Proof naming no Outcome", an(good.replace("(O2)", "(O2, O7)"))[0][:20], "proof 2 names O7, wh")
+        expect("analyze: no Tests first line", an(good.replace("Tests first: T1\n", ""))[0][:36], "0 `Tests first:` lines; write one: `")
+        expect("analyze: two Tests first lines", an("Tests first: T1\n" + good)[0][:8], "2 `Tests")
+        expect("analyze: a Tests first line in a fence is not read",
+               an(good.replace("Tests first: T1\n", "```\nTests first: T1\n```\n"))[0][:8], "0 `Tests")
+        expect("analyze: an empty Tests first", an(good.replace("Tests first: T1", "Tests first:")),
+               ["`Tests first: `: write `Tests first: T<n>` or `Tests first: not needed: <reason>`"])
+        expect("analyze: not needed with no reason", len(an(good.replace("Tests first: T1", "Tests first: not needed:"))), 1)
+        expect("analyze: a missing test task", an(good.replace("Tests first: T1", "Tests first: T9")),
+               ["`Tests first: T9` names no task of the plan"])
+        expect("analyze: a test task marked not needed",
+               an(good.replace("- check: `make test`\n### T2", "- not needed: x\n- check: `make test`\n### T2")),
+               ["`Tests first: T1` names a task marked `not needed`"])
+        expect("analyze: a task that does not forbid the tests", an(good.replace("- forbid: `tests/**`\n", "")),
+               ["T2 does not forbid the locked test path(s) of T1: `tests/**` (write each, as written there, in its `- forbid:`)"])
+        expect("analyze: a looser forbid is not the lock", len(an(good.replace("- forbid: `tests/**`\n", "- forbid: `tests/*`\n"))), 1)
+        expect("analyze: a task marked not needed need not forbid",
+               an(good.replace("- forbid: `tests/**`\n- check", "- not needed: dropped\n- check")), [])
+        expect("analyze: no redgreen item", [g[:39] for g in an(good.replace("(redgreen: tests/test_a.py; make test) ", ""))],
+               ["no Proof item proves T1's tests red the"])
+        expect("analyze: a redgreen path outside the test task", len(an(good.replace("tests/test_a.py;", "src/test_a.py;"))), 1)
+        expect("analyze: one redgreen path outside is no proof", len(an(good.replace("tests/test_a.py;", "tests/test_a.py src/b.py;"))), 1)
+        an(good)
+        out = subprocess.run([sys.executable, __file__, "analyze", str(plan)], capture_output=True, text=True)
+        expect("analyze: the command line, a pass is exit 0", (out.returncode, out.stdout.splitlines()[-1][:13]), (0, "PASS: analyze"))
+        an(good.replace(" (O2)", ""))
+        out = subprocess.run([sys.executable, __file__, "analyze", str(plan)], capture_output=True, text=True)
+        expect("analyze: the command line, a gap is exit 1", out.returncode, 1)
+        plan.write_text(good.replace("- check: `make lint`\n", ""))
+        out = subprocess.run([sys.executable, __file__, "analyze", str(plan)], capture_output=True, text=True)
+        expect("analyze: an unparsable task is exit 2", (out.returncode, out.stderr[:8]), (2, "refused:"))
     if failures:  # after the last block: an expectation made anywhere above counts
         print("FAIL: sdlc-check self-test\n  " + "\n  ".join(failures))
         return 1
     print("PASS: sdlc-check self-test (clarify with Coverage and flows, the task parser and its refusals, converge with tracing "
-          "and --checks on a scratch repo, the map check and converge on a repo with docs/map/)")
+          "and --checks on a scratch repo, analyze and its tests-first lock, the map check and converge on a repo with docs/map/)")
     return 0
 
 
@@ -2293,7 +2444,7 @@ def main(argv):
         pass
     if argv == ["--self-test"]:
         return self_test()
-    if len(argv) == 2 and argv[0] in ("clarify", "map"):
+    if len(argv) == 2 and argv[0] in ("clarify", "map", "analyze"):
         cmd = argv[0]
     elif argv[:1] in (["redgreen"], ["oracle"]) and len(argv) in (2, 4) and not argv[1].startswith("--") and (len(argv) == 2 or argv[2] == "--base"):
         cmd, base = argv[0], argv[3] if len(argv) == 4 else None
@@ -2322,6 +2473,8 @@ def main(argv):
                 notes, gaps = [], [f"no docs/map/ in {argv[1]}"]
             else:
                 notes, gaps = check_map(argv[1], tool)
+        elif cmd == "analyze":
+            notes, gaps = analyze(argv[1])
         elif cmd in ("redgreen", "oracle"):
             notes, gaps, count = (redgreen if cmd == "redgreen" else oracle)(argv[1], base)
             if not count:
