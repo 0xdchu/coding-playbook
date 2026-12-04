@@ -1,5 +1,5 @@
 ---
-status: approved   # the owner's go-ahead on the proposal, 2026-12-04 ("Approved")
+status: shipped (PR #71)
 ---
 # Locked tests first, and a plan check before the build
 
