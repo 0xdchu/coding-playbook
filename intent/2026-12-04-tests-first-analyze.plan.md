@@ -1,4 +1,4 @@
-status: verified # draft → planned → building → verified
+status: shipped (PR #71)
 
 # Plan: locked tests first and a plan check before the build (CPB-32)
 
